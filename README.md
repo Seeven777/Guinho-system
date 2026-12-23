@@ -8,8 +8,13 @@ OS, estoque curto, caixa do dia, fidelidade interna (10 serviços = troca de
 Visual escuro, cartões grandes e PWA instalável, pensado para celular na
 correria. Seleções comuns usam **pesquisa compacta** com recentes/frequentes:
 modelo, cliente, queixa, prazo, serviço/peça, estoque, filtros, tipo, origem,
-aprovação, forma de pagamento, catálogo e perfil. Ações primárias continuam
-em 1 toque: avançar status, aprovar/recusar e receber saldo no Pix.
+aprovação, forma de pagamento, catálogo e perfil. Tocar num campo já
+preenchido reabre as alternativas (a atual aparece marcada) para trocar sem
+apagar tudo; texto livre, limpar e “não sei/sem prazo” existem onde fazem
+sentido. Prazo é **data e hora reais** (`America/Sao_Paulo`): atalhos
+hoje/amanhã/em 2 dias/próxima semana, seletor nativo de data e hora ou sem
+prazo definido; atraso e avisos usam o horário exato. Ações primárias
+continuam em 1 toque: avançar status, aprovar/recusar e receber saldo no Pix.
 
 ## Stack
 
@@ -46,6 +51,7 @@ nada é inventado.
 | `NEON_AUTH_COOKIE_SECRET` | sim | Segredo dos cookies de sessão (`openssl rand -base64 48`) |
 | `ADMIN_EMAILS` | recomendada | E-mails que podem fazer o primeiro acesso como admin, separados por vírgula |
 | `NEXT_PUBLIC_APP_URL` | recomendada | URL pública para links de convite/cliente; sem ela, usa a origem da requisição |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | p/ avisos | Web Push do cliente; gerar com `npx web-push generate-vapid-keys`, só em env da Vercel, nunca no repo |
 
 > **Neon Auth:** a origem pública exata (ex.: `https://guinho-system.vercel.app`, sem barra no fim) precisa estar cadastrada como trusted domain na branch do Neon Auth. Sem isso, cadastro/login retornam `Invalid origin`. Preview só deve ser liberado com a URL exata do preview, nunca com curinga amplo.
 
@@ -91,6 +97,25 @@ Como o link puro não fica no servidor, ele fica no aparelho da oficina
 (localStorage, por OS). Em outro aparelho, gere um novo link/QR na tela da OS;
 o anterior **daquela OS** para de funcionar. Também dá para revogar o link.
 
+### Avisos no celular do cliente (Web Push, sem login)
+
+Na tela da moto, o cliente pode tocar em **Ativar notificações** (a permissão
+só é pedida depois desse toque). A assinatura fica vinculada **somente àquela
+OS**: token inválido/revogado não assina, rotacionar/revogar o link apaga as
+assinaturas antigas, entregar/excluir a OS encerra, e endpoint expirado
+(404/410) é limpo no envio. Eventos sem spam, com dedupe por
+assinatura+evento e tag por OS: orçamento aguardando aprovação, aguardando
+peça comprada pelo cliente, moto em serviço e moto pronta. O conteúdo é
+mínimo (oficina, moto/placa já visíveis e próximo passo; sem telefone, Pix ou
+valor) e o toque abre o link exato daquela moto, guardado só no aparelho do
+cliente. Falha de push nunca bloqueia salvar status/orçamento.
+
+Limite de aparelho: no **iPhone/iPad**, Web Push exige adicionar o site à
+**Tela de Início** (Compartilhar → Adicionar à Tela de Início → abrir o ícone
+→ Ativar notificações) em iOS/iPadOS compatível; em aba do Safari a tela
+mostra esse passo sem fingir que ativou. No Android/Chrome compatível, ativa
+direto. Negar a permissão não bloqueia o acompanhamento pelo link.
+
 ## Migrations em banco que já existia
 
 Aplique em ordem, todas idempotentes:
@@ -104,6 +129,10 @@ Aplique em ordem, todas idempotentes:
    mais usadas, sem tocar OS, itens, pagamentos, estoque ou carimbos.
 5. `neon/005_hardening.sql` — um convite pendente por e-mail e consistência
    de convite aceito/revogado.
+6. `neon/006_due_at.sql` — prazo real com data e hora (`due_at`), com
+   backfill do prazo antigo só-data para 18:00 de São Paulo.
+7. `neon/007_push_subscriptions.sql` — assinaturas e entregas de Web Push
+   por OS, com dedupe por assinatura+evento.
 
 OS existentes ganham link novo em “Gerar link/QR desta moto”; OS novas já
 nascem com o link da própria OS.
@@ -127,7 +156,10 @@ nascem com o link da própria OS.
   genérico e resposta mínima.
 - Dinheiro sempre em centavos; datas em `America/Sao_Paulo`.
 - Ajustes, convites, exemplos, exportação, catálogo e exclusões: só admin.
-- Item de orçamento já decidido só muda depois de voltar para “aguardando”.
+- Item de orçamento já decidido pelo cliente pode ser corrigido por ele no
+  link até a moto ficar pronta; decisão da oficina não muda pelo link.
+- Push: assinatura só da OS do token, endpoint só de serviço conhecido,
+  rate-limit e conteúdo mínimo.
 - Ações relevantes vão para `audit_logs`.
 
 ## Testes e smoke

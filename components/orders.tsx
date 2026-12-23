@@ -6,10 +6,11 @@ import {
 } from 'lucide-react';
 import {
   COMMON_COMPLAINTS, COMMON_MODELS, COMMON_STOCK_ITEMS, STATUSES, STATUS_LABEL,
-  buildOrderLink, buildClientMessage, centsToInput, formatBRL, formatDate,
+  buildOrderLink, buildClientMessage, centsToInput, dueShortcutIso, formatBRL,
+  formatDueLabel, fromDateTimeLocalValue, toDateTimeLocalValue,
   formatDateTime, isOverdue, nextStatus, normalizeSearch, normalizeVehicle,
   orderMatchesSearch, orderPriority, orderTotals, parseMoneyToCents, prevStatus,
-  todayInSaoPaulo, vehicleDraftReducer, vehicleLabel, whatsappLink,
+  normalizeItemSelection, todayInSaoPaulo, vehicleDraftReducer, vehicleLabel, whatsappLink,
   type OrderStatus, type SearchOption,
 } from '@/lib/pure';
 import { QrCode } from './qr-code';
@@ -167,15 +168,15 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
     });
     return [...list].sort((a, b) => {
       const pa = orderPriority(
-        { status: a.status, due_date: a.due_date, pending_items: orderTotals(a.items, a.paid_cents).pendingCount },
+        { status: a.status, due_date: a.due_date, due_at: a.due_at, pending_items: orderTotals(a.items, a.paid_cents).pendingCount },
         today,
       );
       const pb = orderPriority(
-        { status: b.status, due_date: b.due_date, pending_items: orderTotals(b.items, b.paid_cents).pendingCount },
+        { status: b.status, due_date: b.due_date, due_at: b.due_at, pending_items: orderTotals(b.items, b.paid_cents).pendingCount },
         today,
       );
       if (pa !== pb) return pa - pb;
-      return (a.due_date || '9999').localeCompare(b.due_date || '9999')
+      return (a.due_at || a.due_date || '9999').localeCompare(b.due_at || b.due_date || '9999')
         || a.created_at.localeCompare(b.created_at);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,6 +217,12 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
           value={search}
           onChange={(e) => { setSearch(e.target.value); setVisible(30); }}
         />
+        {search && (
+          <button type="button" className="btn" aria-label="Limpar busca"
+            onClick={() => { setSearch(''); setVisible(30); }}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        )}
         <button type="button" className="btn primary" onClick={() => ctx.go('nova')} aria-label="Nova OS">
           <Plus size={22} aria-hidden="true" /> Nova
         </button>
@@ -229,6 +236,8 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
         recentKey="motos-filtro"
         placeholder="Buscar filtro…"
         emptyText="Nenhum filtro com esse nome."
+        maxResults={filterOptions.length}
+        hint="Toque para trocar o filtro."
         onChange={(value) => { setFilterLabel(value); setVisible(30); }}
       />
       {error && <p className="message error" role="alert">{error}</p>}
@@ -241,6 +250,14 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
             : filter === 'fila'
               ? 'Quando uma moto chegar, toque em Nova — só o nome já abre.'
               : 'Troque o filtro em “Mostrar” para ver as outras motos.'}
+          {(search || filter !== 'fila') && (
+            <div className="btn-row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn"
+                onClick={() => { setSearch(''); setFilterLabel('Fila de hoje'); setVisible(30); }}>
+                Ver fila de hoje
+              </button>
+            </div>
+          )}
           {!search && filter === 'fila' && (
             <div className="btn-row" style={{ justifyContent: 'center' }}>
               <button type="button" className="btn primary" onClick={() => ctx.go('nova')}>
@@ -264,7 +281,7 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
                   <span className="customer">{order.customer_name}</span>
                   <span className="meta" style={{ display: 'block' }}>
                     {[vehicleLabel(order), order.plate].filter(Boolean).join(' · ')}
-                    {order.due_date ? ` · prazo ${formatDate(order.due_date)}` : ''}
+                    {order.due_at || order.due_date ? ` · prazo ${formatDueLabel(order.due_at, order.due_date)}` : ''}
                   </span>
                 </span>
                 <span className={`chip ${order.status}`}>{STATUS_LABEL[order.status]}</span>
@@ -298,6 +315,93 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
   );
 }
 
+
+/* Prazo real: atalho rápido, data/hora escolhida ou sem prazo — sempre trocável. */
+function DueField({
+  id, value, onChange,
+}: {
+  id: string;
+  value: string;
+  onChange: (dueAt: string) => void;
+}) {
+  const [showCustom, setShowCustom] = useState(false);
+  const shortcuts = [
+    { days: 0, label: 'Hoje', weight: 75 },
+    { days: 1, label: 'Amanhã', weight: 70 },
+    { days: 2, label: 'Em 2 dias', weight: 65 },
+    { days: 7, label: 'Próxima semana', weight: 60 },
+  ].map((item) => {
+    const iso = dueShortcutIso(item.days);
+    return { id: iso, label: item.label, detail: formatDueLabel(iso), weight: item.weight };
+  });
+  const isShortcut = shortcuts.some((option) => option.id === value);
+  const options: SearchOption[] = [
+    ...(value && !isShortcut
+      ? [{ id: value, label: formatDueLabel(value), detail: 'Prazo atual', weight: 90 }]
+      : []),
+    ...shortcuts,
+    { id: 'custom', label: 'Escolher data e hora', detail: 'Seletor do aparelho', weight: 55 },
+    { id: '', label: 'Sem prazo definido', weight: 50 },
+  ];
+  const label = value
+    ? (shortcuts.find((option) => option.id === value)?.label || formatDueLabel(value))
+    : 'Sem prazo definido';
+  const [now] = useState(() => Date.now());
+  const past = Boolean(value) && new Date(value).getTime() < now;
+  const customVisible = showCustom || Boolean(value && !isShortcut);
+
+  return (
+    <>
+      <SearchSelect
+        id={`${id}-busca`}
+        label="Prazo (opcional)"
+        value={label}
+        options={options}
+        allowFreeText={false}
+        maxResults={options.length}
+        placeholder="Buscar prazo…"
+        hint="Toque para trocar. Atalho marca às 18:00; ou escolha data e hora."
+        onChange={(_value, option) => {
+          if (!option) return;
+          if (option.id === 'custom') {
+            setShowCustom(true);
+            if (!value) onChange(dueShortcutIso(1));
+          } else {
+            setShowCustom(false);
+            onChange(option.id);
+          }
+        }}
+      />
+      {customVisible && (
+        <Field label="Data e hora do prazo" htmlFor={id}>
+          <input
+            id={id}
+            className="input due-input"
+            type="datetime-local"
+            value={toDateTimeLocalValue(value)}
+            onChange={(event) => {
+              const iso = fromDateTimeLocalValue(event.target.value);
+              if (iso) onChange(iso);
+            }}
+          />
+          <div className="btn-row">
+            <button type="button" className="btn small-btn ghost"
+              onClick={() => { setShowCustom(false); onChange(''); }}>
+              Sem prazo definido
+            </button>
+          </div>
+        </Field>
+      )}
+      {past && (
+        <p className="message error" role="alert">
+          Esse prazo já passou ({formatDueLabel(value)}). Dá para salvar assim,
+          mas a OS já nasce atrasada — toque no prazo para trocar.
+        </p>
+      )}
+    </>
+  );
+}
+
 /* ------------------------------------------------------------------ nova OS */
 type NovaOsDraft = {
   customer_name: string;
@@ -306,17 +410,17 @@ type NovaOsDraft = {
   model: string;
   vehicle_unspecified: boolean;
   complaint: string;
-  due_date: string;
+  due_at: string;
 };
 
 const EMPTY_DRAFT: NovaOsDraft = {
   customer_name: '', whatsapp: '', plate: '', model: '',
-  vehicle_unspecified: false, complaint: '', due_date: '',
+  vehicle_unspecified: false, complaint: '', due_at: '',
 };
 
 function readDraft(): NovaOsDraft {
   try {
-    const raw = JSON.parse(localStorage.getItem(NOVA_OS_DRAFT_KEY) || 'null') as Partial<NovaOsDraft> | null;
+    const raw = JSON.parse(localStorage.getItem(NOVA_OS_DRAFT_KEY) || 'null') as (Partial<NovaOsDraft> & { due_date?: string }) | null;
     if (!raw) return EMPTY_DRAFT;
     const vehicle = normalizeVehicle(raw);
     return {
@@ -326,23 +430,17 @@ function readDraft(): NovaOsDraft {
       model: vehicle.model || '',
       vehicle_unspecified: vehicle.vehicle_unspecified,
       complaint: String(raw.complaint || ''),
-      due_date: String(raw.due_date || ''),
+      due_at: String(raw.due_at || (raw.due_date ? fromDateTimeLocalValue(`${raw.due_date}T18:00`) || '' : '')),
     };
   } catch {
     return EMPTY_DRAFT;
   }
 }
 
-function dueInDays(days: number): string {
-  const d = new Date(`${todayInSaoPaulo()}T12:00:00-03:00`);
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
   const { busy, error, run } = useBusyAction();
   const [form, setForm] = useState<NovaOsDraft>(() => readDraft());
-  const [showDate, setShowDate] = useState(false);
+  const [customerFromHistory, setCustomerFromHistory] = useState(false);
   const [restored] = useState(() => {
     const d = readDraft();
     return Boolean(d.customer_name || d.whatsapp || d.plate || d.model || d.complaint);
@@ -370,6 +468,8 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
       const vehicle = [vehicleLabel(order), order.plate].filter(Boolean).join(' · ');
       options.push({
         id: order.id,
+        dedupeKey: `cliente:${order.id}`,
+        value: order.customer_name,
         label: vehicle ? `${order.customer_name} — ${vehicle}` : order.customer_name,
         detail: order.whatsapp || 'Cliente já atendido',
         keywords: `${order.customer_name} ${order.whatsapp || ''} ${order.plate || ''} ${order.model || ''}`,
@@ -397,19 +497,6 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
     ...frequencyOptions(ctx.state.catalog.filter((c) => c.is_active).map((c) => c.name), 'queixa-catalogo'),
   ], [ctx.state.orders, ctx.state.catalog]);
 
-  const dueOptions: SearchOption[] = [
-    { id: dueInDays(0), label: 'Hoje', detail: formatDate(dueInDays(0)), weight: 70 },
-    { id: dueInDays(1), label: 'Amanhã', detail: formatDate(dueInDays(1)), weight: 65 },
-    { id: dueInDays(2), label: 'Em 2 dias', detail: formatDate(dueInDays(2)), weight: 60 },
-    { id: dueInDays(3), label: 'Em 3 dias', detail: formatDate(dueInDays(3)), weight: 55 },
-    { id: dueInDays(7), label: 'Em 1 semana', detail: formatDate(dueInDays(7)), weight: 50 },
-    { id: '', label: 'Sem prazo', weight: 45 },
-    { id: 'custom', label: 'Escolher data', weight: 40 },
-  ];
-  const dueLabel = showDate
-    ? 'Escolher data'
-    : dueOptions.find((option) => option.id === form.due_date)?.label
-      || (form.due_date ? `Data: ${formatDate(form.due_date)}` : 'Sem prazo');
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -423,7 +510,7 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
           model: form.vehicle_unspecified ? null : form.model,
           vehicle_unspecified: form.vehicle_unspecified,
           complaint: form.complaint,
-          due_date: form.due_date || null,
+          due_at: form.due_at || null,
         },
       });
       rememberOrderToken(created.id, created.public_token, created.public_link_fingerprint);
@@ -456,15 +543,30 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
           placeholder="Buscar cliente ou digitar nome…"
           autoCapitalize="words"
           enterKeyHint="next"
-          onChange={(value, option) => {
+          hint="Cliente conhecido preenche WhatsApp e moto. Nome novo também vale."
+          onChange={(value, option, source) => {
             const previous = option ? ctx.state.orders.find((o) => o.id === option.id) : undefined;
             if (previous) {
+              setCustomerFromHistory(true);
               patch({
                 customer_name: previous.customer_name,
-                whatsapp: previous.whatsapp || form.whatsapp,
-                plate: previous.plate || form.plate,
-                model: previous.model || form.model,
-                vehicle_unspecified: previous.model ? false : form.vehicle_unspecified,
+                whatsapp: previous.whatsapp || '',
+                plate: previous.plate || '',
+                model: previous.model || '',
+                vehicle_unspecified: !previous.model,
+              });
+            } else if (source === 'clear') {
+              setCustomerFromHistory(false);
+              patch({
+                customer_name: '', whatsapp: '', plate: '', model: '',
+                vehicle_unspecified: false,
+              });
+            } else if (source === 'free-text' && customerFromHistory) {
+              // Trocou para um nome novo: não carrega WhatsApp/moto do anterior.
+              setCustomerFromHistory(false);
+              patch({
+                customer_name: value, whatsapp: '', plate: '', model: '',
+                vehicle_unspecified: false,
               });
             } else {
               patch({ customer_name: value });
@@ -523,29 +625,7 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
           onChange={(value) => patch({ complaint: value })}
         />
 
-        <SearchSelect
-          id="nova-prazo-busca"
-          label="Prazo (opcional)"
-          value={dueLabel}
-          options={dueOptions}
-          allowFreeText={false}
-          recentKey="prazo"
-          placeholder="Buscar prazo…"
-          onChange={(_value, option) => {
-            if (!option) return;
-            if (option.id === 'custom') {
-              setShowDate(true);
-            } else {
-              setShowDate(false);
-              patch({ due_date: option.id });
-            }
-          }}
-        />
-        {showDate && (
-          <Field label="Data do prazo" htmlFor="nova-prazo">
-            <input id="nova-prazo" className="input" type="date" value={form.due_date} onChange={set('due_date')} />
-          </Field>
-        )}
+        <DueField id="nova-prazo" value={form.due_at} onChange={(due_at) => patch({ due_at })} />
 
         {error && <p className="message error" role="alert">{error}</p>}
         <div className="sticky-action">
@@ -602,11 +682,11 @@ function OrderDetail({ ctx, order }: { ctx: PanelCtx; order: Order }) {
       <h1 className="view-title">{order.customer_name}</h1>
       <p className="view-sub">
         {[vehicleLabel(order), order.plate].filter(Boolean).join(' · ')}
-        {order.due_date ? ` · prazo ${formatDate(order.due_date)}` : ''}
+        {order.due_at || order.due_date ? ` · prazo ${formatDueLabel(order.due_at, order.due_date)}` : ''}
         {order.is_example ? ' · exemplo' : ''}
       </p>
       {order.complaint && <p className="muted" style={{ marginTop: 0 }}>“{order.complaint}”</p>}
-      {isOverdue(order) && <p className="message error" role="alert">Atrasada — prazo {formatDate(order.due_date)}.</p>}
+      {isOverdue(order) && <p className="message error" role="alert">Atrasada — prazo era {formatDueLabel(order.due_at, order.due_date)}.</p>}
       {error && <p className="message error" role="alert">{error}</p>}
 
       <div className="panel" aria-label="Status">
@@ -628,6 +708,8 @@ function OrderDetail({ ctx, order }: { ctx: PanelCtx; order: Order }) {
               options={statusOptions}
               allowFreeText={false}
               placeholder="Buscar status…"
+              maxResults={STATUSES.length}
+              hint="Toque para ver todas as etapas e trocar."
               onChange={(_value, option) => {
                 if (option && option.id !== order.status) {
                   void changeStatus(option.id as OrderStatus, `Status: ${option.label}`);
@@ -906,9 +988,8 @@ function EditOrderForm({ ctx, order, done, setError }: {
     vehicle_unspecified: order.vehicle_unspecified,
     complaint: order.complaint || '',
     notes: order.notes || '',
-    due_date: order.due_date || '',
+    due_at: order.due_at || (order.due_date ? fromDateTimeLocalValue(`${order.due_date}T18:00`) || '' : ''),
   });
-  const [showDate, setShowDate] = useState(false);
   const [busy, setBusy] = useState(false);
   const patch = (partial: Partial<typeof form>) =>
     setForm((prev) => ({ ...prev, ...partial }));
@@ -923,19 +1004,6 @@ function EditOrderForm({ ctx, order, done, setError }: {
     ...frequencyOptions(ctx.state.orders.filter((o) => !o.is_example).map((o) => o.complaint), 'edit-queixa'),
     ...commonOptions(COMMON_COMPLAINTS, 'edit-queixa-comum', 6),
   ], [ctx.state.orders]);
-  const dueOptions: SearchOption[] = [
-    { id: dueInDays(0), label: 'Hoje', detail: formatDate(dueInDays(0)), weight: 70 },
-    { id: dueInDays(1), label: 'Amanhã', detail: formatDate(dueInDays(1)), weight: 65 },
-    { id: dueInDays(2), label: 'Em 2 dias', detail: formatDate(dueInDays(2)), weight: 60 },
-    { id: dueInDays(3), label: 'Em 3 dias', detail: formatDate(dueInDays(3)), weight: 55 },
-    { id: dueInDays(7), label: 'Em 1 semana', detail: formatDate(dueInDays(7)), weight: 50 },
-    { id: '', label: 'Sem prazo', weight: 45 },
-    { id: 'custom', label: 'Escolher data', weight: 40 },
-  ];
-  const dueLabel = showDate
-    ? 'Escolher data'
-    : dueOptions.find((option) => option.id === form.due_date)?.label
-      || (form.due_date ? `Data: ${formatDate(form.due_date)}` : 'Sem prazo');
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -946,7 +1014,7 @@ function EditOrderForm({ ctx, order, done, setError }: {
         body: {
           ...form,
           model: form.vehicle_unspecified ? null : form.model,
-          due_date: form.due_date || null,
+          due_at: form.due_at || null,
         },
       });
       await ctx.reload();
@@ -1009,25 +1077,7 @@ function EditOrderForm({ ctx, order, done, setError }: {
         placeholder="Buscar ou escrever…"
         onChange={(value) => patch({ complaint: value })}
       />
-      <SearchSelect
-        id="edit-prazo-busca"
-        label="Prazo"
-        value={dueLabel}
-        options={dueOptions}
-        allowFreeText={false}
-        recentKey="prazo"
-        placeholder="Buscar prazo…"
-        onChange={(_value, option) => {
-          if (!option) return;
-          if (option.id === 'custom') setShowDate(true);
-          else { setShowDate(false); patch({ due_date: option.id }); }
-        }}
-      />
-      {showDate && (
-        <Field label="Data do prazo" htmlFor="edit-prazo">
-          <input id="edit-prazo" className="input" type="date" value={form.due_date} onChange={set('due_date')} />
-        </Field>
-      )}
+      <DueField id="edit-prazo" value={form.due_at} onChange={(due_at) => patch({ due_at })} />
       <Field label="Observação interna (cliente não vê)" htmlFor="edit-obs">
         <textarea id="edit-obs" className="input" value={form.notes} onChange={set('notes')} />
       </Field>
@@ -1045,6 +1095,7 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
   const { busy, busyKey, error, setError, run } = useBusyAction();
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [itemFromList, setItemFromList] = useState(false);
   const [form, setForm] = useState({
     description: '', kind: 'servico', origin: 'oficina', quantity: '1', price: '', approval: 'pendente',
   });
@@ -1055,6 +1106,7 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
   const itemOptions = useMemo<SearchOption[]>(() => [
     ...catalog.map((item) => ({
       id: `catalog:${item.id}`,
+      dedupeKey: `catalog:${item.id}`,
       label: item.name,
       detail: `${item.kind === 'peca' ? 'Peça' : 'Serviço'}${item.default_price_cents !== null ? ` · ${formatBRL(item.default_price_cents)}` : ''}`,
       keywords: item.kind,
@@ -1062,6 +1114,7 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
     })),
     ...ctx.state.stock.map((item) => ({
       id: `stock:${item.id}`,
+      dedupeKey: `stock:${item.id}`,
       label: item.name,
       detail: `Estoque · ${item.quantity} ${item.unit}`,
       keywords: 'peça estoque',
@@ -1093,6 +1146,7 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
         },
       });
       setForm({ description: '', kind: 'servico', origin: 'oficina', quantity: '1', price: '', approval: 'pendente' });
+      setItemFromList(false);
       setAdding(false);
       await ctx.reload();
       ctx.toast('Item adicionado ao orçamento.');
@@ -1213,17 +1267,19 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
             required
             recentKey="item-orcamento"
             placeholder="Buscar serviço/peça…"
-            onChange={(value, option) => {
+            hint="Item novo também vale — é só digitar e usar o texto."
+            onChange={(value, option, source) => {
               if (option?.id.startsWith('catalog:')) {
                 const catalogItem = catalog.find((c) => `catalog:${c.id}` === option.id);
                 if (catalogItem) {
+                  setItemFromList(true);
                   patch({
                     description: catalogItem.name,
                     kind: catalogItem.kind,
                     origin: 'oficina',
                     price: catalogItem.default_price_cents !== null
                       ? centsToInput(catalogItem.default_price_cents)
-                      : form.price,
+                      : '',
                   });
                   return;
                 }
@@ -1231,10 +1287,23 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
               if (option?.id.startsWith('stock:')) {
                 const stockItem = ctx.state.stock.find((c) => `stock:${c.id}` === option.id);
                 if (stockItem) {
-                  patch({ description: stockItem.name, kind: 'peca', origin: 'oficina' });
+                  setItemFromList(true);
+                  patch({ description: stockItem.name, kind: 'peca', origin: 'oficina', price: '' });
                   return;
                 }
               }
+              if (source === 'clear') {
+                setItemFromList(false);
+                patch({ description: '', kind: 'servico', origin: 'oficina', price: '' });
+                return;
+              }
+              if (source === 'free-text' && itemFromList) {
+                // Descrição nova não herda tipo/origem/preço do item anterior.
+                setItemFromList(false);
+                patch({ description: value, kind: 'servico', origin: 'oficina', price: '' });
+                return;
+              }
+              if (source === 'option') setItemFromList(false);
               patch({ description: value });
             }}
           />
@@ -1246,7 +1315,8 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
               options={kindOptions}
               allowFreeText={false}
               placeholder="Buscar tipo…"
-              onChange={(_value, option) => option && patch({ kind: option.id })}
+              hint="Serviço é da oficina; peça pode ser do cliente."
+              onChange={(_value, option) => option && patch(normalizeItemSelection(option.id, form.origin))}
             />
             <SearchSelect
               id="item-origin"
@@ -1255,7 +1325,15 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
               options={originOptions}
               allowFreeText={false}
               placeholder="Buscar origem…"
-              onChange={(_value, option) => option && patch({ origin: option.id })}
+              hint="Cliente comprou? Vira peça e valor zero."
+              onChange={(_value, option) => {
+                if (!option) return;
+                const next = normalizeItemSelection(form.kind, option.id);
+                patch({
+                  ...next,
+                  price: next.origin === 'oficina' ? form.price : '0,00',
+                });
+              }}
             />
           </div>
           <div className="grid-2">
@@ -1277,6 +1355,7 @@ function ItemsPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
             options={approvalOptions}
             allowFreeText={false}
             placeholder="Buscar aprovação…"
+            hint="Depois dá para aprovar, recusar ou voltar para aguardando."
             onChange={(_value, option) => option && patch({ approval: option.id })}
           />
           <div className="sticky-action">
@@ -1319,6 +1398,7 @@ function PaymentPanel({ ctx, order, totals }: {
   const { busy, busyKey, error, setError, run } = useBusyAction();
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('pix');
+  const [methodNote, setMethodNote] = useState('');
   const [confirmUndo, setConfirmUndo] = useState<string | null>(null);
   const methodOptions: SearchOption[] = [
     { id: 'pix', label: 'Pix', weight: 80 },
@@ -1357,8 +1437,12 @@ function PaymentPanel({ ctx, order, totals }: {
       return;
     }
     await run(async () => {
-      await api('/api/payments', { method: 'POST', body: { order_id: order.id, method, amount_cents: cents } });
+      await api('/api/payments', {
+        method: 'POST',
+        body: { order_id: order.id, method, amount_cents: cents, note: method === 'outro' ? methodNote : '' },
+      });
       setAmount('');
+      setMethodNote('');
       await ctx.reload();
       ctx.toast(`Pagamento de ${formatBRL(cents)} registrado.`);
     }, 'pay-custom');
@@ -1419,6 +1503,13 @@ function PaymentPanel({ ctx, order, totals }: {
                   onChange={(_value, option) => option && setMethod(option.id)}
                 />
               </div>
+              {method === 'outro' && (
+                <Field label="Qual forma? (opcional)" htmlFor="pay-note">
+                  <input id="pay-note" className="input" value={methodNote}
+                    onChange={(e) => setMethodNote(e.target.value)}
+                    placeholder="Ex.: transferência, combinado…" />
+                </Field>
+              )}
               <button type="button" className="btn small-btn ghost" style={{ marginBottom: 10 }}
                 onClick={() => setAmount(centsToInput(totals.balanceCents))}>
                 Preencher saldo ({formatBRL(totals.balanceCents)})

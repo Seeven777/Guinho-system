@@ -1,6 +1,6 @@
 'use client';
 import { useMemo, useState, type FormEvent } from 'react';
-import { Minus, Plus, Trash2 } from 'lucide-react';
+import { Minus, Plus, Trash2, X } from 'lucide-react';
 import {
   COMMON_STOCK_ITEMS, formatBRL, formatDateTime, loyaltyProgress, normalizeSearch,
   orderTotals, todayInSaoPaulo, vehicleLabel, type SearchOption,
@@ -25,6 +25,7 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
   const [visible, setVisible] = useState(30);
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [stockFromList, setStockFromList] = useState(false);
   const [form, setForm] = useState({
     name: '', quantity: '0',
     min_quantity: String(ctx.state.settings.default_stock_minimum), unit: 'un',
@@ -53,12 +54,14 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
   const nameOptions = useMemo<SearchOption[]>(() => [
     ...ctx.state.stock.map((item) => ({
       id: `stock:${item.id}`,
+      dedupeKey: `stock:${item.id}`,
       label: item.name,
       detail: `Já existe · ${item.quantity} ${item.unit} · salvar soma a quantidade`,
       weight: 75,
     })),
     ...ctx.state.catalog.filter((c) => c.is_active).map((item) => ({
       id: `catalog:${item.id}`,
+      dedupeKey: `catalog:${item.id}`,
       label: item.name,
       detail: item.kind === 'peca' ? 'Do catálogo · peça' : 'Do catálogo · serviço',
       weight: 55,
@@ -114,6 +117,12 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
           autoCorrect="off" spellCheck={false} placeholder="Buscar no estoque…"
           aria-label="Buscar no estoque" value={search}
           onChange={(e) => { setSearch(e.target.value); setVisible(30); }} />
+        {search && (
+          <button type="button" className="btn" aria-label="Limpar busca"
+            onClick={() => { setSearch(''); setVisible(30); }}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        )}
         <button type="button" className="btn primary" onClick={() => setAdding(!adding)}>
           <Plus size={22} aria-hidden="true" /> Item
         </button>
@@ -126,6 +135,7 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
         allowFreeText={false}
         recentKey="estoque-filtro"
         placeholder="Buscar filtro…"
+        hint="Toque para trocar. Todos mostra o estoque inteiro."
         onChange={(value) => { setFilterLabel(value); setVisible(30); }}
       />
       {error && <p className="message error" role="alert">{error}</p>}
@@ -140,10 +150,12 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
             required
             recentKey="item-estoque"
             placeholder="Buscar item ou digitar novo…"
-            onChange={(value, option) => {
+            hint="Item novo também vale — é só digitar e usar o texto."
+            onChange={(value, option, source) => {
               if (option?.id.startsWith('stock:')) {
                 const existing = ctx.state.stock.find((item) => `stock:${item.id}` === option.id);
                 if (existing) {
+                  setStockFromList(true);
                   patch({
                     name: existing.name,
                     min_quantity: String(existing.min_quantity),
@@ -152,6 +164,23 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
                   return;
                 }
               }
+              if (source === 'clear') {
+                setStockFromList(false);
+                patch({
+                  name: '', unit: 'un',
+                  min_quantity: String(ctx.state.settings.default_stock_minimum),
+                });
+                return;
+              }
+              if (source === 'free-text' && stockFromList) {
+                setStockFromList(false);
+                patch({
+                  name: value, unit: 'un',
+                  min_quantity: String(ctx.state.settings.default_stock_minimum),
+                });
+                return;
+              }
+              if (source === 'option') setStockFromList(false);
               patch({ name: value });
             }}
           />
@@ -174,6 +203,7 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
             options={UNIT_OPTIONS}
             recentKey="unidade-estoque"
             placeholder="Buscar unidade…"
+            hint="Outra unidade? Digite e use o texto."
             autoCapitalize="none"
             onChange={(value) => patch({ unit: value })}
           />
@@ -189,6 +219,14 @@ export function EstoqueView({ ctx }: { ctx: PanelCtx }) {
           {search || filter !== 'todos'
             ? 'Limpe a busca ou troque “Mostrar”.'
             : 'Cadastre só o que gira todo dia — pastilha, óleo, vela…'}
+          {(search || filter !== 'todos') && (
+            <div className="btn-row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn"
+                onClick={() => { setSearch(''); setFilterLabel('Todos'); setVisible(30); }}>
+                Ver todo o estoque
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -297,6 +335,12 @@ export function CaixaView({ ctx }: { ctx: PanelCtx }) {
           autoCorrect="off" spellCheck={false} aria-label="Buscar cliente no caixa e na fidelidade"
           placeholder="Buscar cliente…" value={search}
           onChange={(e) => { setSearch(e.target.value); setVisibleReceivable(20); setVisibleLoyalty(20); }} />
+        {search && (
+          <button type="button" className="btn" aria-label="Limpar busca"
+            onClick={() => { setSearch(''); setVisibleReceivable(20); setVisibleLoyalty(20); }}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        )}
       </div>
       {error && <p className="message error" role="alert">{error}</p>}
 
@@ -365,7 +409,14 @@ export function CaixaView({ ctx }: { ctx: PanelCtx }) {
           Carimbo automático quando a OS {settings.loyalty_stamp_on === 'ready' ? 'fica pronta' : 'é entregue/paga'}.
         </p>
         {loyalty.length === 0 && (
-          <p className="muted">{search ? 'Nenhum cliente com essa busca.' : 'Nenhum carimbo ainda.'}</p>
+          <>
+            <p className="muted">{search ? 'Nenhum cliente com essa busca.' : 'Nenhum carimbo ainda.'}</p>
+            {search && (
+              <button type="button" className="btn small-btn ghost" onClick={() => setSearch('')}>
+                Ver todos os clientes
+              </button>
+            )}
+          </>
         )}
         {loyalty.slice(0, visibleLoyalty).map((account) => {
           const progress = loyaltyProgress(account.stamps, settings.loyalty_goal);

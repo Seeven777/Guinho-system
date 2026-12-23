@@ -30,7 +30,7 @@ export async function GET(request: Request) {
         lines.push(
           [
             o.customer_name, o.whatsapp || '', o.plate || '', o.model || '',
-            STATUS_LABEL[o.status], o.due_date || '', o.created_at.slice(0, 10),
+            STATUS_LABEL[o.status], o.due_at || o.due_date || '', o.created_at.slice(0, 10),
             formatBRL(totals.approvedCents), formatBRL(totals.paidCents),
             formatBRL(totals.balanceCents), totals.approvedCents, totals.paidCents,
             totals.balanceCents, o.is_example ? 'sim' : 'nao',

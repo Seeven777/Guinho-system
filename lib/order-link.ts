@@ -4,6 +4,7 @@
 // do mesmo cliente, caixa, estoque ou ajustes.
 import { db } from '@/lib/db';
 import { generatePublicToken, hashToken } from '@/lib/public-token';
+import { clearOrderPush } from '@/lib/push';
 
 export const tokenFingerprint = (token: string) => hashToken(token).slice(0, 16);
 
@@ -25,7 +26,10 @@ export async function rotateOrderToken(orderId: string): Promise<string | null> 
       returning id`,
     [orderId, hashToken(token)],
   );
-  return rows.length ? token : null;
+  if (!rows.length) return null;
+  // Link novo: assinaturas do link antigo não recebem mais nada.
+  await clearOrderPush(orderId);
+  return token;
 }
 
 export async function revokeOrderToken(orderId: string): Promise<boolean> {
@@ -35,6 +39,7 @@ export async function revokeOrderToken(orderId: string): Promise<boolean> {
       returning id`,
     [orderId],
   );
+  if (rows.length) await clearOrderPush(orderId);
   return rows.length > 0;
 }
 

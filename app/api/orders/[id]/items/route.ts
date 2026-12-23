@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { badRequest, intInRange, isUuid, noStore, readJson, str } from '@/lib/validate';
+import { notifyBudgetPending } from '@/lib/push';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -52,6 +53,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       [id, kind, description, origin, quantity, unitPrice, approval],
     );
     await audit(access.profile.id, 'order.item_added', { order_id: id, item_id: rows[0].id });
+    if (approval === 'pendente') await notifyBudgetPending(id, String(rows[0].id));
     return NextResponse.json({ id: rows[0].id }, { status: 201, headers: noStore });
   } catch (e) {
     console.error('[items] create erro', e instanceof Error ? e.message : e);

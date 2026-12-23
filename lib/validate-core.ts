@@ -44,3 +44,14 @@ export function validDueDate(value: unknown): string | null | undefined {
   return isValidDateOnly(value) ? value : undefined;
 }
 
+
+/** Prazo real com hora (ISO). null = sem prazo; undefined = inválido. */
+export function validDueAt(value: unknown): string | null | undefined {
+  if (value === null || value === '' || value === undefined) return null;
+  if (typeof value !== 'string' || value.length > 40) return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const year = date.getUTCFullYear();
+  if (year < 2020 || year > 2100) return undefined;
+  return date.toISOString();
+}

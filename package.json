@@ -6,13 +6,15 @@
     "next": "16.4.6",
     "qrcode": "^1.5.4",
     "react": "19.2.0",
-    "react-dom": "19.2.0"
+    "react-dom": "19.2.0",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/web-push": "^3.6.4",
     "eslint": "^9.0.0",
     "eslint-config-next": "16.4.6",
     "typescript": "^5.8.0"
@@ -27,7 +29,7 @@
     "dev": "next dev",
     "lint": "eslint .",
     "start": "next start",
-    "test": "node --experimental-strip-types --test tests/pure.test.mjs tests/public-order.test.mjs tests/validate.test.mjs tests/removed-feature.test.mjs tests/auth-errors.test.mjs",
+    "test": "node --experimental-strip-types --test tests/pure.test.mjs tests/public-order.test.mjs tests/push.test.mjs tests/validate.test.mjs tests/removed-feature.test.mjs tests/auth-errors.test.mjs",
     "test:smoke": "node scripts/smoke.mjs",
     "typecheck": "tsc --noEmit"
   },

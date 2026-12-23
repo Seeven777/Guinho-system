@@ -152,11 +152,102 @@ export function todayInSaoPaulo(now = new Date()): string {
   return now.toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
 }
 
+function saoPauloParts(date: Date): Record<string, string> {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+}
+
+/** ISO -> valor do input datetime-local, sempre no horário da oficina. */
+export function toDateTimeLocalValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const p = saoPauloParts(date);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+/** Valor do datetime-local interpretado em America/Sao_Paulo -> ISO UTC. */
+export function fromDateTimeLocalValue(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || '');
+  if (!match) return null;
+  const [, y, mo, d, h, mi] = match;
+  if (!isValidDateOnly(`${y}-${mo}-${d}`) || Number(h) > 23 || Number(mi) > 59) return null;
+  // Brasil sem horário de verão desde 2019; ainda assim calcula o offset
+  // real do fuso em vez de chumbar -03:00.
+  let utc = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi));
+  for (let i = 0; i < 2; i += 1) {
+    const p = saoPauloParts(new Date(utc));
+    const asUtc = Date.UTC(
+      Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute),
+    );
+    utc += Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)) - asUtc;
+  }
+  return new Date(utc).toISOString();
+}
+
+/** Atalho de prazo: daqui a N dias às 18:00 da oficina (hoje: +2h se já passou). */
+export function dueShortcutIso(days: number, now = new Date()): string {
+  const today = todayInSaoPaulo(now);
+  const base = new Date(`${today}T12:00:00-03:00`);
+  base.setDate(base.getDate() + days);
+  const dateOnly = base.toISOString().slice(0, 10);
+  const iso = fromDateTimeLocalValue(`${dateOnly}T18:00`) || now.toISOString();
+  if (days === 0 && new Date(iso).getTime() <= now.getTime()) {
+    const soon = new Date(now.getTime() + 2 * 3_600_000);
+    soon.setMinutes(0, 0, 0);
+    return soon.toISOString();
+  }
+  return iso;
+}
+
+/** "sex, 26/12 às 18:00" no horário da oficina; cai para a data antiga se preciso. */
+export function formatDueLabel(
+  dueAt: string | null | undefined,
+  dueDate?: string | null,
+): string {
+  if (dueAt) {
+    const date = new Date(dueAt);
+    if (!Number.isNaN(date.getTime())) {
+      const weekday = date.toLocaleDateString('pt-BR', { timeZone: TIME_ZONE, weekday: 'short' })
+        .replace('.', '');
+      const dayMonth = date.toLocaleDateString('pt-BR', {
+        timeZone: TIME_ZONE, day: '2-digit', month: '2-digit',
+      });
+      const time = date.toLocaleTimeString('pt-BR', {
+        timeZone: TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      });
+      return `${weekday}, ${dayMonth} às ${time}`;
+    }
+  }
+  return dueDate ? formatDate(dueDate) : 'Sem prazo definido';
+}
+
+export function dueDateOnlyInSaoPaulo(
+  dueAt: string | null | undefined,
+  dueDate?: string | null,
+): string | null {
+  if (dueAt) {
+    const date = new Date(dueAt);
+    if (!Number.isNaN(date.getTime())) return todayInSaoPaulo(date);
+  }
+  return dueDate || null;
+}
+
 export function isOverdue(
-  order: { status: OrderStatus; due_date: string | null },
+  order: { status: OrderStatus; due_date: string | null; due_at?: string | null },
   today = todayInSaoPaulo(),
+  now = Date.now(),
 ): boolean {
-  return Boolean(order.due_date) && order.status !== 'entregue_paga' && order.due_date! < today;
+  if (order.status === 'entregue_paga') return false;
+  if (order.due_at) {
+    const due = new Date(order.due_at).getTime();
+    if (!Number.isNaN(due)) return due < now;
+  }
+  return Boolean(order.due_date) && order.due_date! < today;
 }
 
 export function hoursSince(iso: string, now = Date.now()): number {
@@ -197,6 +288,7 @@ export type AlertOrder = {
   model: string | null;
   status: OrderStatus;
   due_date: string | null;
+  due_at?: string | null;
   status_changed_at: string;
   pending_items: number;
   balance_cents: number;
@@ -225,11 +317,11 @@ export function computeAlerts(
     const waitingHours = Math.max(0, Math.floor(hoursSince(o.status_changed_at, now)));
     // Um aviso principal por moto: o mais urgente. Nada de repetir a mesma
     // OS em atrasada + aprovação + pronta + a receber ao mesmo tempo.
-    if (isOverdue(o, today)) {
+    if (isOverdue(o, today, now)) {
       alerts.push({
         id: `atrasada-${o.id}`, group: 'atrasadas', orderId: o.id, view: 'motos',
         title: `Atrasada: ${label}`,
-        detail: `Prazo era ${formatDate(o.due_date)} · está em “${STATUS_LABEL[o.status]}”${o.pending_items > 0 ? ` · ${o.pending_items} aguardando aprovação` : ''}`,
+        detail: `Prazo era ${formatDueLabel(o.due_at, o.due_date)} · está em “${STATUS_LABEL[o.status]}”${o.pending_items > 0 ? ` · ${o.pending_items} aguardando aprovação` : ''}`,
       });
     } else if (o.status === 'aguardando_aprovacao' || o.pending_items > 0) {
       alerts.push({
@@ -407,7 +499,7 @@ export function orderMatchesSearch(
  * aprovação, esperando peça, prazo mais perto e, por fim, as demais.
  */
 export function orderPriority(
-  order: { status: OrderStatus; due_date: string | null; pending_items?: number },
+  order: { status: OrderStatus; due_date: string | null; due_at?: string | null; pending_items?: number },
   today = todayInSaoPaulo(),
 ): number {
   if (order.status === 'entregue_paga') return 90;
@@ -415,7 +507,7 @@ export function orderPriority(
   if (order.status === 'pronta') return 1;
   if (order.status === 'aguardando_aprovacao' || (order.pending_items || 0) > 0) return 2;
   if (order.status === 'aguardando_peca') return 3;
-  if (order.due_date === today) return 4;
+  if (dueDateOnlyInSaoPaulo(order.due_at, order.due_date) === today) return 4;
   if (order.status === 'em_servico') return 5;
   if (order.status === 'diagnosticando') return 6;
   return 7;
@@ -426,10 +518,18 @@ export function orderPriority(
 export type SearchOption = {
   id: string;
   label: string;
+  /** Valor guardado quando difere do rótulo mostrado (ex.: cliente — moto). */
+  value?: string;
   detail?: string;
   keywords?: string;
   /** Quanto maior, mais aparece quando a busca está vazia (uso/recentes). */
   weight?: number;
+  /**
+   * Por padrão opções com o mesmo rótulo são deduplicadas. Use uma chave
+   * própria quando o mesmo nome representa escolhas diferentes de verdade
+   * (ex.: mesmo cliente com outra moto, item do catálogo × item do estoque).
+   */
+  dedupeKey?: string;
 };
 
 function compactSearch(value: string): string {
@@ -470,8 +570,8 @@ export function searchOptions(
 ): SearchOption[] {
   const byLabel = new Map<string, SearchOption>();
   for (const option of options) {
-    const key = normalizeSearch(option.label);
-    if (!key) continue;
+    const key = option.dedupeKey || normalizeSearch(option.label);
+    if (!key || !normalizeSearch(option.label)) continue;
     const current = byLabel.get(key);
     if (!current || (option.weight || 0) > (current.weight || 0)) byLabel.set(key, option);
   }
@@ -489,6 +589,91 @@ export function mergeRecentLabels(current: string[], label: string, limit = 8): 
   if (!clean) return current.slice(0, limit);
   const key = normalizeSearch(clean);
   return [clean, ...current.filter((item) => normalizeSearch(item) !== key)].slice(0, limit);
+}
+
+/**
+ * Opções ao reabrir um campo já preenchido.
+ *
+ * A busca começa vazia — nunca com o valor atual como filtro, senão só a
+ * opção já marcada aparece e a pessoa fica presa nela. A opção atual entra
+ * sempre na lista (mesmo fora das frequentes) para dar para confirmar onde
+ * está e trocar tocando em outra.
+ */
+export function selectionOptionsForReopen(
+  options: SearchOption[],
+  query: string,
+  currentValue: string,
+  limit = 7,
+): SearchOption[] {
+  const results = searchOptions(options, query, limit);
+  if (query.trim() || !currentValue.trim()) return results;
+  const currentKey = normalizeSearch(currentValue);
+  if (results.some((option) => normalizeSearch(option.value || option.label) === currentKey)) return results;
+  const current = options.find((option) => normalizeSearch(option.value || option.label) === currentKey);
+  if (!current) return results;
+  return [current, ...results].slice(0, Math.max(1, limit));
+}
+
+export type SelectionBlurResult =
+  | { action: 'keep' }
+  | { action: 'choose-option'; option: SearchOption }
+  | { action: 'use-free-text'; value: string }
+  | { action: 'revert' };
+
+/**
+ * O que acontece ao sair de um campo de seleção sem tocar numa opção:
+ * - busca vazia: mantém a escolha atual (só estava olhando as opções);
+ * - texto igual a uma opção: escolhe aquela opção;
+ * - campo de texto livre: usa o que foi digitado;
+ * - campo fechado com texto parcial: volta para a escolha atual, sem
+ *   apagar nem deixar valor inválido preso no formulário.
+ */
+export function resolveSelectionBlur(input: {
+  query: string;
+  currentValue: string;
+  options: SearchOption[];
+  allowFreeText: boolean;
+}): SelectionBlurResult {
+  const query = input.query.trim();
+  if (!query) return { action: 'keep' };
+  const exact = input.options.find(
+    (option) => normalizeSearch(option.label) === normalizeSearch(query)
+      || normalizeSearch(option.value || '') === normalizeSearch(query),
+  );
+  if (exact) return { action: 'choose-option', option: exact };
+  if (input.allowFreeText) return { action: 'use-free-text', value: query };
+  return { action: 'revert' };
+}
+
+/**
+ * Tipo × origem do item do orçamento não podem ficar incoerentes:
+ * peça comprada pelo cliente é peça; serviço é sempre da oficina.
+ * Trocar um lado ajusta o outro em vez de travar o formulário.
+ */
+export function normalizeItemSelection(
+  kind: string,
+  origin: string,
+): { kind: string; origin: string } {
+  if (origin === 'cliente_online' || origin === 'cliente_loja') {
+    return { kind: 'peca', origin };
+  }
+  if (kind === 'servico') return { kind, origin: 'oficina' };
+  return { kind: kind === 'peca' ? 'peca' : 'servico', origin: 'oficina' };
+}
+
+/**
+ * Cliente pode corrigir uma decisão que ele mesmo tomou enquanto a moto
+ * não está pronta/entregue. Decisão registrada pela oficina não muda pelo
+ * link — nesse caso ele fala com a oficina.
+ */
+export function clientCanChangeDecision(input: {
+  status: OrderStatus;
+  approval: string;
+  decidedBy: string | null | undefined;
+}): boolean {
+  if (input.status === 'pronta' || input.status === 'entregue_paga') return false;
+  if (input.approval === 'pendente') return true;
+  return input.decidedBy === 'cliente';
 }
 
 /** Modelos comuns no Brasil só como sugestão de digitação (texto livre vale). */

@@ -4,6 +4,7 @@ import { GENERIC_PUBLIC_ERROR, handlePublicOrder } from '@/lib/public-order';
 import { isValidPublicToken } from '@/lib/pure';
 import { rateLimited } from '@/lib/rate-limit';
 import { getSettings } from '@/lib/server-data';
+import { vapidPublicKey } from '@/lib/push';
 import { badRequest, noStore, readJson } from '@/lib/validate';
 
 export const runtime = 'nodejs';
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
         db().query(sql, params) as Promise<Record<string, unknown>[]>,
       settings,
       data,
+      vapidPublicKey: vapidPublicKey(),
       audit: (action, meta) => audit(null, action, meta),
     });
     return NextResponse.json(result.body, { status: result.status, headers: noStore });

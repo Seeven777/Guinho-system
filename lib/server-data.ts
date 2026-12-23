@@ -65,7 +65,7 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
     db().query(
       `${SELECTED_ORDERS_CTE}
        select o.id, o.customer_id, o.customer_name, o.whatsapp, o.plate, o.model,
-              o.vehicle_unspecified, o.complaint, o.notes, o.status, o.due_date,
+              o.vehicle_unspecified, o.complaint, o.notes, o.status, o.due_date, o.due_at,
               o.is_example, o.created_at, o.updated_at, o.status_changed_at, o.delivered_at,
               (o.public_token_hash is not null and o.token_revoked_at is null) as has_public_link,
               (o.token_revoked_at is not null) as link_revoked,
@@ -164,6 +164,7 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
       notes: (raw.notes as string) || null,
       status: raw.status as Order['status'],
       due_date: dateOnly(raw.due_date),
+      due_at: iso(raw.due_at),
       is_example: Boolean(raw.is_example),
       created_at: iso(raw.created_at) || '',
       updated_at: iso(raw.updated_at) || '',

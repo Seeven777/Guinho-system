@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin, requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
-import { isStatus, normalizeVehicle, normalizeWhatsapp } from '@/lib/pure';
+import { dueDateOnlyInSaoPaulo, isStatus, normalizeVehicle, normalizeWhatsapp } from '@/lib/pure';
 import { resolveOrCreateCustomer } from '@/lib/customers';
 import { syncLoyaltyStamp } from '@/lib/server-data';
-import { badRequest, isUuid, noStore, optionalStr, readJson, str, validDueDate } from '@/lib/validate';
+import { notifyOrderStatus } from '@/lib/push';
+import { badRequest, isUuid, noStore, optionalStr, readJson, str, validDueAt, validDueDate } from '@/lib/validate';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,10 +56,13 @@ export async function PATCH(request: Request, ctx: Ctx) {
     }
     if ('complaint' in data) push('complaint', optionalStr(data.complaint, 1000));
     if ('notes' in data) push('notes', optionalStr(data.notes, 1000));
-    if ('due_date' in data) {
-      const dueDate = validDueDate(data.due_date);
-      if (dueDate === undefined) return badRequest('Prazo inválido.');
-      push('due_date', dueDate);
+    if ('due_at' in data || 'due_date' in data) {
+      const dueAt = validDueAt(data.due_at);
+      if (dueAt === undefined) return badRequest('Prazo inválido. Confira data e hora.');
+      const legacyDueDate = validDueDate(data.due_date);
+      if (legacyDueDate === undefined) return badRequest('Prazo inválido.');
+      push('due_at', dueAt);
+      push('due_date', dueDateOnlyInSaoPaulo(dueAt, legacyDueDate));
     }
 
     if (requestedStatus) {
@@ -118,6 +122,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
 
     if (statusChanged) {
       await syncLoyaltyStamp(id, access.profile.id);
+      await notifyOrderStatus(id);
       await audit(access.profile.id, 'order.status_changed', { order_id: id, status: rows[0].status });
     }
     return NextResponse.json({ ok: true, status: rows[0].status }, { headers: noStore });

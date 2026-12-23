@@ -16,6 +16,7 @@ const required = [
   'package.json', 'README.md', '.env.example', '.gitignore',
   'neon/001_init.sql', 'neon/002_customer_identity.sql',
   'neon/003_order_scoped_client_link.sql', 'neon/005_hardening.sql',
+  'neon/006_due_at.sql', 'neon/007_push_subscriptions.sql',
   'app/page.tsx', 'app/login/page.tsx',
   'app/convite/page.tsx', 'app/cliente/page.tsx', 'app/c/[token]/page.tsx',
   'app/api/state/route.ts', 'app/api/public/order/route.ts',
@@ -41,6 +42,9 @@ for (const table of [
 check('schema guarda token só como hash', sql.includes('token_hash'));
 check('schema tem link da OS e modelo a confirmar',
   sql.includes('public_token_hash') && sql.includes('vehicle_unspecified'));
+check('schema tem prazo real e push por OS',
+  sql.includes('due_at') && sql.includes('push_subscriptions')
+  && sql.includes('push_deliveries'));
 check('schema liga OS e fidelidade ao cliente', sql.includes('customer_id'));
 check('seed público da oficina', sql.includes('Guinho Moto Peças') && sql.includes('07957-080'));
 check('seed sem Pix inventado', !/pix_key\s*=\s*'/.test(sql));
@@ -68,6 +72,7 @@ const envExample = readFileSync(join(root, '.env.example'), 'utf8');
 for (const key of [
   'DATABASE_URL', 'DATABASE_NEON_AUTH_BASE_URL', 'NEON_AUTH_COOKIE_SECRET',
   'ADMIN_EMAILS', 'NEXT_PUBLIC_APP_URL',
+  'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT',
 ]) {
   check(`.env.example tem ${key}`, envExample.includes(key));
 }
@@ -103,6 +108,21 @@ check('sem fileira longa de chips/segmented na OS',
   !/filter-chip|className="segmented"|<select/.test(ordersUi));
 check('sem atualização de formulário com estado velho',
   !ordersUi.includes('setForm({ ...form'));
+check('prazo real editável na OS',
+  ordersUi.includes('Escolher data e hora')
+  && ordersUi.includes('Sem prazo definido')
+  && ordersUi.includes('datetime-local'));
+const searchSelect = readFileSync(join(root, 'components/search-select.tsx'), 'utf8');
+check('seleção preenchida reabre com alternativas',
+  searchSelect.includes('selectionOptionsForReopen')
+  && searchSelect.includes('toque em outra para trocar'));
+const sw = readFileSync(join(root, 'public/sw.js'), 'utf8');
+check('service worker recebe push e abre a moto certa',
+  sw.includes("addEventListener('push'") && sw.includes('guinho-push-target'));
+const pushCard = readFileSync(join(root, 'components/push-card.tsx'), 'utf8');
+check('cliente ativa avisos só com toque e iOS tem passo honesto',
+  pushCard.includes('Ativar notificações')
+  && pushCard.includes('Adicionar à Tela de Início'));
 
 const panel = readFileSync(join(root, 'components/panel.tsx'), 'utf8');
 for (const card of ['MOTOS', 'NOVA OS', 'ESTOQUE', 'CAIXA E FIDELIDADE']) {

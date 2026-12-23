@@ -89,7 +89,7 @@ export function Panel() {
         const totals = orderTotals(o.items, o.paid_cents);
         return {
           id: o.id, customer_name: o.customer_name, model: o.model, status: o.status,
-          due_date: o.due_date, status_changed_at: o.status_changed_at,
+          due_date: o.due_date, due_at: o.due_at, status_changed_at: o.status_changed_at,
           pending_items: totals.pendingCount, balance_cents: totals.balanceCents,
         };
       }),
@@ -311,6 +311,12 @@ function AvisosView({ ctx, alerts }: { ctx: PanelCtx; alerts: WorkshopAlert[] })
           autoCorrect="off" spellCheck={false} aria-label="Buscar aviso"
           placeholder="Buscar aviso…" value={search}
           onChange={(e) => { setSearch(e.target.value); setVisible(30); }} />
+        {search && (
+          <button type="button" className="btn" aria-label="Limpar busca"
+            onClick={() => { setSearch(''); setVisible(30); }}>
+            <X size={20} aria-hidden="true" />
+          </button>
+        )}
         <button type="button" className="btn" onClick={() => speakSummary(ctx)}>
           <Volume2 size={20} aria-hidden="true" /> Ouvir
         </button>
@@ -319,6 +325,13 @@ function AvisosView({ ctx, alerts }: { ctx: PanelCtx; alerts: WorkshopAlert[] })
         <div className="empty">
           <strong>{search ? 'Nada com essa busca' : 'Tudo tranquilo'}</strong>
           {search ? 'Tente o nome do cliente ou da peça.' : 'Nenhuma ação pendente agora.'}
+          {search && (
+            <div className="btn-row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn" onClick={() => { setSearch(''); setVisible(30); }}>
+                Ver todos os avisos
+              </button>
+            </div>
+          )}
         </div>
       )}
       {groups.map(([group, list]) => (

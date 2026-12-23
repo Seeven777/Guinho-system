@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { Copy, Download, LogOut, Plus, Trash2, Volume2 } from 'lucide-react';
+import { Copy, Download, LogOut, Plus, Trash2, Volume2, X } from 'lucide-react';
 import {
   COMMON_COMPLAINTS, COMMON_STOCK_ITEMS, centsToInput, computeAlerts, formatBRL,
   formatDateTime, normalizeSearch, orderTotals, parseMoneyToCents, spokenSummary,
@@ -26,7 +26,7 @@ export function speakSummary(ctx: PanelCtx) {
       const totals = orderTotals(o.items, o.paid_cents);
       return {
         id: o.id, customer_name: o.customer_name, model: o.model, status: o.status,
-        due_date: o.due_date, status_changed_at: o.status_changed_at,
+        due_date: o.due_date, due_at: o.due_at, status_changed_at: o.status_changed_at,
         pending_items: totals.pendingCount, balance_cents: totals.balanceCents,
       };
     }),
@@ -194,6 +194,7 @@ export function AjustesView({ ctx }: { ctx: PanelCtx }) {
               ]}
               allowFreeText={false}
               placeholder="Buscar momento…"
+              hint="Toque para trocar quando o carimbo entra."
               onChange={(_value, option) => option && set('loyalty_stamp_on', option.id)}
             />
             <Field label="Estoque mínimo padrão" htmlFor="set-stock-min">
@@ -298,6 +299,7 @@ function CatalogPanel({ ctx }: { ctx: PanelCtx }) {
   const [form, setForm] = useState({ name: '', kind: 'servico', price: '' });
   const [editingPrice, setEditingPrice] = useState<{ id: string; price: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [catalogFromList, setCatalogFromList] = useState(false);
   const patch = (partial: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...partial }));
 
   const filtered = useMemo(() => {
@@ -309,12 +311,14 @@ function CatalogPanel({ ctx }: { ctx: PanelCtx }) {
   const nameOptions = useMemo<SearchOption[]>(() => [
     ...ctx.state.catalog.map((item) => ({
       id: `catalog:${item.id}`,
+      dedupeKey: `catalog:${item.id}`,
       label: item.name,
       detail: `${item.kind === 'peca' ? 'Peça' : 'Serviço'}${item.default_price_cents !== null ? ` · ${formatBRL(item.default_price_cents)}` : ''}`,
       weight: 70,
     })),
     ...ctx.state.stock.map((item) => ({
-      id: `stock:${item.id}`, label: item.name, detail: 'Do estoque', weight: 50,
+      id: `stock:${item.id}`, dedupeKey: `stock:${item.id}`,
+      label: item.name, detail: 'Do estoque', weight: 50,
     })),
     ...COMMON_COMPLAINTS.map((label) => ({
       id: `common-service:${normalizeSearch(label)}`, label, detail: 'Serviço comum', weight: 20,
@@ -339,6 +343,7 @@ function CatalogPanel({ ctx }: { ctx: PanelCtx }) {
         body: { name: form.name, kind: form.kind, default_price_cents: cents },
       });
       setForm({ name: '', kind: 'servico', price: '' });
+      setCatalogFromList(false);
       await ctx.reload();
       ctx.toast('Atalho salvo.');
     }, 'catalog-add');
@@ -369,10 +374,24 @@ function CatalogPanel({ ctx }: { ctx: PanelCtx }) {
             autoCorrect="off" spellCheck={false} aria-label="Buscar serviço ou peça"
             placeholder="Buscar atalho…" value={search}
             onChange={(e) => { setSearch(e.target.value); setVisible(20); }} />
+          {search && (
+            <button type="button" className="btn" aria-label="Limpar busca"
+              onClick={() => { setSearch(''); setVisible(20); }}>
+              <X size={20} aria-hidden="true" />
+            </button>
+          )}
         </div>
         {error && <p className="message error" role="alert">{error}</p>}
         {filtered.length === 0 && (
-          <p className="muted">{search ? 'Nada com essa busca.' : 'Nenhum atalho ainda.'}</p>
+          <>
+            <p className="muted">{search ? 'Nada com essa busca.' : 'Nenhum atalho ainda.'}</p>
+            {search && (
+              <button type="button" className="btn small-btn ghost"
+                onClick={() => { setSearch(''); setVisible(20); }}>
+                Ver todos os atalhos
+              </button>
+            )}
+          </>
         )}
         {filtered.slice(0, visible).map((item) => (
           <div key={item.id} className="item-row">
@@ -444,24 +463,38 @@ function CatalogPanel({ ctx }: { ctx: PanelCtx }) {
             required
             recentKey="catalogo"
             placeholder="Buscar ou digitar novo…"
-            onChange={(value, option) => {
+            hint="Nome novo também vale. Existente atualiza tipo e preço."
+            onChange={(value, option, source) => {
               if (option?.id.startsWith('catalog:')) {
                 const existing = ctx.state.catalog.find((item) => `catalog:${item.id}` === option.id);
                 if (existing) {
+                  setCatalogFromList(true);
                   patch({
                     name: existing.name,
                     kind: existing.kind,
                     price: existing.default_price_cents !== null
                       ? centsToInput(existing.default_price_cents)
-                      : form.price,
+                      : '',
                   });
                   return;
                 }
               }
               if (option?.id.startsWith('stock:')) {
-                patch({ name: option.label, kind: 'peca' });
+                setCatalogFromList(true);
+                patch({ name: option.label, kind: 'peca', price: '' });
                 return;
               }
+              if (source === 'clear') {
+                setCatalogFromList(false);
+                patch({ name: '', kind: 'servico', price: '' });
+                return;
+              }
+              if (source === 'free-text' && catalogFromList) {
+                setCatalogFromList(false);
+                patch({ name: value, kind: 'servico', price: '' });
+                return;
+              }
+              if (source === 'option') setCatalogFromList(false);
               patch({ name: value });
             }}
           />
@@ -574,6 +607,11 @@ function InvitationsPanel({ ctx }: { ctx: PanelCtx }) {
             autoCorrect="off" spellCheck={false} aria-label="Buscar acesso ou convite"
             placeholder="Buscar pessoa…" value={search}
             onChange={(e) => setSearch(e.target.value)} />
+          {search && (
+            <button type="button" className="btn" aria-label="Limpar busca" onClick={() => setSearch('')}>
+              <X size={20} aria-hidden="true" />
+            </button>
+          )}
         </div>
         {error && <p className="message error" role="alert">{error}</p>}
         {loading && <p className="muted" aria-busy="true">Carregando acessos…</p>}
@@ -635,6 +673,7 @@ function InvitationsPanel({ ctx }: { ctx: PanelCtx }) {
             options={roleOptions}
             allowFreeText={false}
             placeholder="Buscar perfil…"
+            hint="Errado? Revogue o convite e gere outro com o perfil certo."
             onChange={(_value, option) => option && patch({ role: option.id })}
           />
           <button type="submit" className="btn primary" disabled={busy}>
@@ -683,7 +722,12 @@ function InvitationsPanel({ ctx }: { ctx: PanelCtx }) {
           </>
         )}
         {!loading && !loadError && search && profiles.length === 0 && pending.length === 0 && (
-          <p className="muted">Nada com essa busca.</p>
+          <>
+            <p className="muted">Nada com essa busca.</p>
+            <button type="button" className="btn small-btn ghost" onClick={() => setSearch('')}>
+              Ver todas as pessoas
+            </button>
+          </>
         )}
       </div>
     </details>

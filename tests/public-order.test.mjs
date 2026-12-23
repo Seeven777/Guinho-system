@@ -45,12 +45,12 @@ function makeDb() {
     {
       id: ITEM_A, order_id: ORDER_A, kind: 'servico', description: 'Revisão completa',
       origin: 'oficina', quantity: 1, unit_price_cents: 15000,
-      approval: 'pendente', decided_at: null,
+      approval: 'pendente', decided_at: null, decided_by: null,
     },
     {
       id: ITEM_B, order_id: ORDER_B, kind: 'peca', description: 'Pastilha de freio',
       origin: 'oficina', quantity: 1, unit_price_cents: 5500,
-      approval: 'pendente', decided_at: null,
+      approval: 'pendente', decided_at: null, decided_by: null,
     },
   ];
   const payments = [{ order_id: ORDER_B, amount_cents: 5500 }];
@@ -62,10 +62,12 @@ function makeDb() {
     if (norm.startsWith('update order_items')) {
       const [itemId, orderId, decision] = params;
       const item = items.find(
-        (i) => i.id === itemId && i.order_id === orderId && i.approval === 'pendente',
+        (i) => i.id === itemId && i.order_id === orderId
+          && (i.approval === 'pendente' || i.decided_by === 'cliente'),
       );
       if (!item) return [];
       item.approval = decision;
+      item.decided_by = 'cliente';
       item.decided_at = new Date().toISOString();
       return [{ id: item.id }];
     }
@@ -73,7 +75,7 @@ function makeDb() {
       const order = orders.find((o) => o.id === params[0]);
       const hasPending = items.some((i) => i.order_id === params[0] && i.approval === 'pendente');
       const hasApproved = items.some((i) => i.order_id === params[0] && i.approval === 'aprovado');
-      if (order && order.status === 'aguardando_aprovacao' && !hasPending) {
+      if (order && ['aguardando_aprovacao', 'diagnosticando', 'em_servico'].includes(order.status) && !hasPending) {
         order.status = hasApproved ? 'em_servico' : 'diagnosticando';
         return [{ id: order.id }];
       }
@@ -224,4 +226,34 @@ test('prazo Date e Maps vazio não quebram a tela do cliente', async () => {
   assert.equal(res.ok, true);
   assert.equal(res.body.order.due_date, '2026-12-24');
   assert.equal(res.body.workshop.maps_url, null);
+});
+
+test('cliente muda a própria decisão sem sair da OS do link', async () => {
+  const db = makeDb();
+  db.orders[0].due_at = '2026-12-26T21:00:00.000Z';
+  const approved = await handlePublicOrder({
+    query: db.query, settings,
+    data: { token: db.tokenA, action: 'decide', item_id: ITEM_A, decision: 'aprovado' },
+  });
+  assert.equal(approved.body.order.status, 'em_servico');
+  assert.equal(approved.body.order.due_at, '2026-12-26T21:00:00.000Z');
+  assert.equal(approved.body.items[0].decided_by, 'cliente');
+
+  const changed = await handlePublicOrder({
+    query: db.query, settings,
+    data: { token: db.tokenA, action: 'decide', item_id: ITEM_A, decision: 'recusado' },
+  });
+  assert.equal(changed.ok, true);
+  assert.equal(changed.body.items[0].approval, 'recusado');
+  assert.equal(changed.body.order.status, 'diagnosticando');
+  assert.equal(changed.body.totals.balance_cents, 0);
+
+  // Decisão registrada pela oficina não muda pelo link do cliente.
+  db.items[0].decided_by = 'oficina';
+  const blocked = await handlePublicOrder({
+    query: db.query, settings,
+    data: { token: db.tokenA, action: 'decide', item_id: ITEM_A, decision: 'aprovado' },
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(db.items[0].approval, 'recusado');
 });

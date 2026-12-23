@@ -11,7 +11,9 @@ import {
   loyaltyKey, loyaltyProgress,
   computeAlerts, spokenSummary, buildClientMessage,
   COMMON_MODELS, csvCell, formatDate, isValidDateOnly, mergeRecentLabels,
-  normalizeSearch, searchOptions,
+  normalizeSearch, searchOptions, selectionOptionsForReopen, resolveSelectionBlur,
+  normalizeItemSelection, clientCanChangeDecision, dueShortcutIso, formatDueLabel,
+  fromDateTimeLocalValue, toDateTimeLocalValue,
 } from '../lib/pure.ts';
 
 test('status: fluxo completo e limites', () => {
@@ -228,4 +230,103 @@ test('datas reais, CSV seguro e estoque mínimo', () => {
     { id: 'zero', name: 'Pastilha', quantity: 0, min_quantity: 2 },
   ]);
   assert.deepEqual(alerts.map((a) => a.id), ['estoque-low', 'estoque-zero']);
+});
+
+test('seleção preenchida reabre com alternativas, sem ficar presa na atual', () => {
+  const options = [
+    { id: 'fila', label: 'Fila de hoje', weight: 90 },
+    { id: 'atrasadas', label: 'Atrasadas', weight: 80 },
+    { id: 'todas', label: 'Todas as OS', weight: 40 },
+    { id: 'pronta', label: 'Pronta', weight: 10 },
+  ];
+  // Busca vazia ao reabrir: mostra as outras, não só a marcada.
+  const reopened = selectionOptionsForReopen(options, '', 'Fila de hoje', 7);
+  assert.ok(reopened.length > 1);
+  assert.ok(reopened.some((o) => o.label === 'Todas as OS'));
+  // Atual fora das frequentes continua visível para saber onde está.
+  const many = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), label: `Opção ${i}`, weight: 100 - i,
+  }));
+  const withCurrent = selectionOptionsForReopen(many, '', 'Opção 9', 3);
+  assert.equal(withCurrent[0].label, 'Opção 9');
+  assert.equal(withCurrent.length, 3);
+  // Mesmo rótulo, escolhas diferentes: dedupeKey mantém as duas.
+  const sameName = searchOptions([
+    { id: 'catalog:1', dedupeKey: 'catalog:1', label: 'Pastilha', detail: 'Catálogo' },
+    { id: 'stock:1', dedupeKey: 'stock:1', label: 'Pastilha', detail: 'Estoque' },
+  ], 'pastilha');
+  assert.equal(sameName.length, 2);
+});
+
+test('sair da seleção sem escolher não apaga nem deixa valor inválido', () => {
+  const options = [
+    { id: 'pix', label: 'Pix' },
+    { id: 'dinheiro', label: 'Dinheiro' },
+    { id: 'outro', label: 'Outro' },
+  ];
+  assert.deepEqual(
+    resolveSelectionBlur({ query: '', currentValue: 'Pix', options, allowFreeText: false }),
+    { action: 'keep' },
+  );
+  assert.equal(
+    resolveSelectionBlur({ query: 'dinheiro', currentValue: 'Pix', options, allowFreeText: false }).action,
+    'choose-option',
+  );
+  assert.deepEqual(
+    resolveSelectionBlur({ query: 'din', currentValue: 'Pix', options, allowFreeText: false }),
+    { action: 'revert' },
+  );
+  assert.deepEqual(
+    resolveSelectionBlur({ query: 'Modelo novo', currentValue: '', options, allowFreeText: true }),
+    { action: 'use-free-text', value: 'Modelo novo' },
+  );
+  assert.deepEqual(
+    resolveSelectionBlur({ query: 'xyz-sem-resultado', currentValue: 'Pix', options, allowFreeText: false }),
+    { action: 'revert' },
+  );
+});
+
+test('tipo e origem do item se ajustam em vez de travar', () => {
+  assert.deepEqual(normalizeItemSelection('servico', 'cliente_online'),
+    { kind: 'peca', origin: 'cliente_online' });
+  assert.deepEqual(normalizeItemSelection('servico', 'cliente_loja'),
+    { kind: 'peca', origin: 'cliente_loja' });
+  assert.deepEqual(normalizeItemSelection('servico', 'oficina'),
+    { kind: 'servico', origin: 'oficina' });
+  assert.deepEqual(normalizeItemSelection('peca', 'oficina'),
+    { kind: 'peca', origin: 'oficina' });
+});
+
+test('cliente corrige a própria decisão; decisão da oficina não muda no link', () => {
+  assert.ok(clientCanChangeDecision({ status: 'em_servico', approval: 'aprovado', decidedBy: 'cliente' }));
+  assert.ok(clientCanChangeDecision({ status: 'diagnosticando', approval: 'recusado', decidedBy: 'cliente' }));
+  assert.ok(!clientCanChangeDecision({ status: 'em_servico', approval: 'aprovado', decidedBy: 'oficina' }));
+  assert.ok(!clientCanChangeDecision({ status: 'pronta', approval: 'aprovado', decidedBy: 'cliente' }));
+  assert.ok(clientCanChangeDecision({ status: 'aguardando_aprovacao', approval: 'pendente', decidedBy: null }));
+});
+
+test('prazo real com data e hora em America/Sao_Paulo', () => {
+  const iso = fromDateTimeLocalValue('2026-12-26T18:00');
+  assert.equal(iso, '2026-12-26T21:00:00.000Z');
+  assert.equal(toDateTimeLocalValue(iso), '2026-12-26T18:00');
+  assert.equal(formatDueLabel(iso), 'sáb, 26/12 às 18:00');
+  assert.equal(fromDateTimeLocalValue('2026-02-31T18:00'), null);
+  assert.equal(fromDateTimeLocalValue('26/12/2026 18:00'), null);
+  const now = new Date('2026-12-23T15:00:00-03:00');
+  assert.equal(formatDueLabel(dueShortcutIso(0, now)), 'qua, 23/12 às 18:00');
+  assert.equal(formatDueLabel(dueShortcutIso(1, now)), 'qui, 24/12 às 18:00');
+  assert.equal(formatDueLabel(dueShortcutIso(7, now)), 'qua, 30/12 às 18:00');
+  // Hoje depois das 18:00: atalho vai para daqui a 2h, não nasce vencido.
+  const late = new Date('2026-12-23T19:30:00-03:00');
+  assert.ok(new Date(dueShortcutIso(0, late)).getTime() > late.getTime());
+  // Atraso pelo horário exato, não só pelo dia.
+  assert.ok(isOverdue(
+    { status: 'em_servico', due_date: '2026-12-23', due_at: '2026-12-23T17:00:00-03:00' },
+    '2026-12-23', new Date('2026-12-23T18:00:00-03:00').getTime(),
+  ));
+  assert.ok(!isOverdue(
+    { status: 'em_servico', due_date: '2026-12-23', due_at: '2026-12-23T19:00:00-03:00' },
+    '2026-12-23', new Date('2026-12-23T18:00:00-03:00').getTime(),
+  ));
+  assert.equal(formatDueLabel(null, null), 'Sem prazo definido');
 });

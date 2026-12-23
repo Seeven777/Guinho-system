@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server';
 import { requireProfile } from '@/lib/access';
 import { resolveOrCreateCustomer } from '@/lib/customers';
 import { db, audit } from '@/lib/db';
-import { buildOrderLink, normalizeVehicle, normalizeWhatsapp } from '@/lib/pure';
+import { buildOrderLink, dueDateOnlyInSaoPaulo, normalizeVehicle, normalizeWhatsapp } from '@/lib/pure';
 import { generatePublicToken, hashToken } from '@/lib/public-token';
-import { badRequest, noStore, optionalStr, readJson, str, validDueDate } from '@/lib/validate';
+import { badRequest, noStore, optionalStr, readJson, str, validDueAt, validDueDate } from '@/lib/validate';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -28,8 +28,11 @@ export async function POST(request: Request) {
   const whatsapp = whatsappRaw ? normalizeWhatsapp(whatsappRaw) : null;
   if (whatsappRaw && !whatsapp) return badRequest('WhatsApp inválido. Confira DDD e número.');
 
-  const dueDate = validDueDate(data.due_date);
-  if (dueDate === undefined) return badRequest('Prazo inválido.');
+  const dueAt = validDueAt(data.due_at);
+  if (dueAt === undefined) return badRequest('Prazo inválido. Confira data e hora.');
+  const legacyDueDate = validDueDate(data.due_date);
+  if (legacyDueDate === undefined) return badRequest('Prazo inválido.');
+  const dueDate = dueDateOnlyInSaoPaulo(dueAt, legacyDueDate);
 
   try {
     const customer = await resolveOrCreateCustomer({
@@ -41,8 +44,8 @@ export async function POST(request: Request) {
     const rows = await db().query(
       `insert into service_orders
          (customer_id, customer_name, whatsapp, plate, model, vehicle_unspecified,
-          complaint, notes, due_date, public_token_hash, token_created_at, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now(),$11)
+          complaint, notes, due_date, due_at, public_token_hash, token_created_at, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now(),$12)
        returning id`,
       [
         customer.id,
@@ -54,6 +57,7 @@ export async function POST(request: Request) {
         optionalStr(data.complaint, 1000),
         optionalStr(data.notes, 1000),
         dueDate,
+        dueAt,
         hashToken(publicToken),
         access.profile.id,
       ],

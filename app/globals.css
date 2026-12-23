@@ -595,3 +595,88 @@ details.more-options > summary:hover { color: var(--text); }
   background: transparent; color: var(--muted); font-weight: 620; cursor: pointer;
 }
 .password-toggle:hover { color: var(--text); background: var(--surface-2); }
+
+/* ------------------------------------------------ auditoria visual mobile
+   Correções de causa: texto longo não empurra cartão/chip, dropdown não
+   cobre a ação principal, safe-area respeitada e nada estoura na horizontal. */
+html { color-scheme: dark; }
+body { overflow-x: hidden; }
+.page {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+  padding-bottom: calc(112px + env(safe-area-inset-bottom));
+}
+.panel { padding: 18px; }
+@media (max-width: 420px) {
+  .panel { padding: 16px; }
+  .big-card { padding: 18px; min-height: 132px; }
+  .order-row { padding: 15px 16px; }
+}
+.search-row .input { min-width: 0; }
+.search-row .btn { flex: none; }
+.order-row .row-top { flex-wrap: wrap; }
+.order-row .row-top > span:first-child { min-width: 0; flex: 1 1 180px; }
+.order-row .customer, .order-row .meta { overflow-wrap: anywhere; }
+.chip { flex: none; max-width: 100%; white-space: normal; text-align: center; }
+.item-top { gap: 12px; }
+.item-top > .item-desc { min-width: 0; overflow-wrap: anywhere; }
+.item-top > strong { flex: none; white-space: nowrap; }
+.item-meta { overflow-wrap: anywhere; }
+.kv .line > span { min-width: 0; overflow-wrap: anywhere; }
+.kv .line > span:last-child { text-align: right; }
+.stock-row .grow { min-width: 0; }
+.stock-row .name { overflow-wrap: anywhere; }
+.qty-btn { min-width: 48px; min-height: 48px; flex: none; }
+.alert-row > span { min-width: 0; }
+.alert-row .title, .alert-row .detail { overflow-wrap: anywhere; }
+.search-results {
+  max-height: min(340px, 46dvh);
+  overscroll-behavior: contain;
+}
+.search-results-title { overflow-wrap: anywhere; line-height: 1.35; }
+.search-option { min-height: 56px; }
+.search-select-input { text-overflow: ellipsis; }
+.field .hint { line-height: 1.4; }
+.due-input { min-width: 0; color-scheme: dark; }
+.sticky-action { z-index: 30; }
+.toast {
+  max-width: calc(100vw - 24px);
+  bottom: max(92px, calc(env(safe-area-inset-bottom) + 84px));
+}
+.menu-drawer {
+  padding-top: max(20px, env(safe-area-inset-top));
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  padding-left: max(16px, env(safe-area-inset-left));
+}
+.auth-main {
+  padding-left: max(18px, env(safe-area-inset-left));
+  padding-right: max(18px, env(safe-area-inset-right));
+  padding-bottom: calc(64px + env(safe-area-inset-bottom));
+}
+.code-box { overflow-wrap: anywhere; }
+.decide-row .btn { min-width: 0; }
+
+/* cartão de avisos da moto (cliente) */
+.push-card { margin-top: 12px; }
+.push-head { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 14px; }
+.push-head h2 { margin: 0 0 4px; }
+.push-head p { margin: 0; }
+.push-icon {
+  width: 44px; height: 44px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-3); color: var(--yellow);
+}
+.push-card .btn + .btn { margin-top: 8px; }
+.push-steps {
+  margin: 0 0 10px; padding: 0; list-style: none;
+  display: grid; gap: 10px;
+}
+.push-steps li {
+  display: flex; align-items: center; gap: 10px; min-height: 44px;
+  padding: 8px 12px; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.push-steps svg { flex: none; color: var(--yellow); }
+.push-discreet { margin: 4px 0 12px; }

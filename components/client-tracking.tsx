@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bike, Check, Copy, MapPin, MessageCircle, RefreshCw, X } from 'lucide-react';
 import {
-  STATUS_LABEL, STATUSES, formatBRL, formatDate, isValidPublicToken,
+  STATUS_LABEL, STATUSES, clientCanChangeDecision, formatBRL, formatDueLabel, isValidPublicToken,
   whatsappLink, type OrderStatus,
 } from '@/lib/pure';
 import { copyToClipboard } from './ui';
+import { PushCard } from './push-card';
 
 export type PublicData = {
   workshop: {
@@ -16,7 +17,7 @@ export type PublicData = {
   order: {
     customer_name: string; plate: string | null; model: string | null;
     vehicle_unspecified: boolean; vehicle_label: string;
-    complaint: string | null; status: OrderStatus; due_date: string | null;
+    complaint: string | null; status: OrderStatus; due_date: string | null; due_at: string | null;
     created_at: string; status_changed_at: string; next_step: string;
   };
   items: {
@@ -24,7 +25,9 @@ export type PublicData = {
     origin: 'oficina' | 'cliente_online' | 'cliente_loja';
     quantity: number; unit_price_cents: number;
     approval: 'pendente' | 'aprovado' | 'recusado';
+    decided_by: 'cliente' | 'oficina' | null;
   }[];
+  push?: { vapid_public_key: string | null; push_tag: string };
   totals: {
     approved_cents: number; pending_cents: number; paid_cents: number;
     balance_cents: number; pending_count: number;
@@ -120,6 +123,46 @@ export function ClientTracking({ token }: { token: string }) {
   const pendingItems = data?.items.filter((i) => i.approval === 'pendente') || [];
   const decidedItems = data?.items.filter((i) => i.approval !== 'pendente') || [];
 
+  const renderDecidedItem = (item: PublicData['items'][number]) => {
+    const canChange = order
+      ? clientCanChangeDecision({
+          status: order.status, approval: item.approval, decidedBy: item.decided_by,
+        })
+      : false;
+    const opposite = item.approval === 'aprovado' ? 'recusado' : 'aprovado';
+    return (
+      <div className="item-row" key={item.id}>
+        <div className="item-top">
+          <span className="item-desc">
+            {item.quantity > 1 ? `${item.quantity}× ` : ''}{item.description}
+          </span>
+          <strong>{formatBRL(item.quantity * item.unit_price_cents)}</strong>
+        </div>
+        <div className="item-meta">
+          {item.kind === 'peca' ? 'Peça' : 'Serviço'} · {ORIGIN_LABEL[item.origin]}
+          {' · '}
+          <span className={`chip ${item.approval === 'aprovado' ? 'ok' : 'danger'}`}>
+            {item.approval === 'aprovado' ? 'Aprovado' : 'Recusado'}
+          </span>
+        </div>
+        {canChange && (
+          <div className="btn-row">
+            <button
+              className="btn small-btn ghost"
+              type="button"
+              disabled={decidingId !== null}
+              onClick={() => void decide(item.id, opposite)}
+            >
+              {decidingId === item.id
+                ? 'Registrando…'
+                : opposite === 'aprovado' ? 'Mudar para aprovar' : 'Mudar para recusar'}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="auth-wrap">
       <header className="topbar">
@@ -168,8 +211,8 @@ export function ClientTracking({ token }: { token: string }) {
             <p className="muted">
               Olá, {order.customer_name.split(' ')[0]}!
               {order.complaint ? ` Você pediu: ${order.complaint}.` : ''}
-              {order.due_date && order.status !== 'entregue_paga'
-                ? ` Prazo combinado: ${formatDate(order.due_date)}.`
+              {(order.due_at || order.due_date) && order.status !== 'entregue_paga'
+                ? ` Prazo combinado: ${formatDueLabel(order.due_at, order.due_date)}.`
                 : ''}
             </p>
 
@@ -202,6 +245,13 @@ export function ClientTracking({ token }: { token: string }) {
                 </p>
               )}
             </section>
+
+            <PushCard
+              token={token}
+              vapidPublicKey={data.push?.vapid_public_key || null}
+              pushTag={data.push?.push_tag || ''}
+              delivered={order.status === 'entregue_paga'}
+            />
 
             {pendingItems.length > 0 && (
               <section className="panel attention-panel" aria-label="Precisa da sua decisão">
@@ -243,41 +293,9 @@ export function ClientTracking({ token }: { token: string }) {
               {pendingItems.length > 0 && decidedItems.length > 0 ? (
                 <details className="more-options">
                   <summary>Itens já decididos ({decidedItems.length})</summary>
-                  {decidedItems.map((item) => (
-                    <div className="item-row" key={item.id}>
-                      <div className="item-top">
-                        <span className="item-desc">
-                          {item.quantity > 1 ? `${item.quantity}× ` : ''}{item.description}
-                        </span>
-                        <strong>{formatBRL(item.quantity * item.unit_price_cents)}</strong>
-                      </div>
-                      <div className="item-meta">
-                        {item.kind === 'peca' ? 'Peça' : 'Serviço'} · {ORIGIN_LABEL[item.origin]}
-                        {' · '}
-                        <span className={`chip ${item.approval === 'aprovado' ? 'ok' : 'danger'}`}>
-                          {item.approval === 'aprovado' ? 'Aprovado' : 'Recusado'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                  {decidedItems.map(renderDecidedItem)}
                 </details>
-              ) : decidedItems.map((item) => (
-                <div className="item-row" key={item.id}>
-                  <div className="item-top">
-                    <span className="item-desc">
-                      {item.quantity > 1 ? `${item.quantity}× ` : ''}{item.description}
-                    </span>
-                    <strong>{formatBRL(item.quantity * item.unit_price_cents)}</strong>
-                  </div>
-                  <div className="item-meta">
-                    {item.kind === 'peca' ? 'Peça' : 'Serviço'} · {ORIGIN_LABEL[item.origin]}
-                    {' · '}
-                    <span className={`chip ${item.approval === 'aprovado' ? 'ok' : 'danger'}`}>
-                      {item.approval === 'aprovado' ? 'Aprovado' : 'Recusado'}
-                    </span>
-                  </div>
-                </div>
-              ))}
+              ) : decidedItems.map(renderDecidedItem)}
               {data.items.length > 0 && (
                 <div className="totals">
                   {data.totals.pending_cents > 0 && (

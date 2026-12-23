@@ -11,6 +11,7 @@ import {
   isValidPublicToken, nextStepForClient, orderTotals, vehicleLabel, type OrderStatus,
 } from './pure.ts';
 import { hashToken } from './public-token.ts';
+import { pushTagForOrder } from './push-core.ts';
 
 export type QueryFn = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 
@@ -37,7 +38,7 @@ function generic(): PublicOrderResult {
 async function findOrderByToken(query: QueryFn, token: string) {
   const rows = await query(
     `select id, customer_name, plate, model, vehicle_unspecified, complaint, status,
-            due_date, created_at, status_changed_at, delivered_at
+            due_date, due_at, created_at, status_changed_at, delivered_at
        from service_orders
       where public_token_hash = $1 and token_revoked_at is null and is_example = false
       limit 1`,
@@ -50,10 +51,11 @@ async function buildView(
   query: QueryFn,
   settings: SettingsLike,
   order: Record<string, unknown>,
+  vapidPublicKey: string | null = null,
 ): Promise<Record<string, unknown>> {
   const [itemRows, paymentRows] = await Promise.all([
     query(
-      `select id, kind, description, origin, quantity, unit_price_cents, approval, decided_at
+      `select id, kind, description, origin, quantity, unit_price_cents, approval, decided_at, decided_by
          from order_items where order_id = $1 order by sort_order, created_at`,
       [order.id],
     ),
@@ -71,6 +73,7 @@ async function buildView(
     unit_price_cents: Number(r.unit_price_cents),
     approval: r.approval,
     decided_at: r.decided_at ? new Date(String(r.decided_at)).toISOString() : null,
+    decided_by: r.decided_by || null,
   }));
   const paid = Number(paymentRows[0]?.paid || 0);
   const totals = orderTotals(
@@ -99,6 +102,9 @@ async function buildView(
       vehicle_label: vehicleLabel({ model, vehicle_unspecified: vehicleUnspecified }),
       complaint: (order.complaint as string) || null,
       status,
+      due_at: order.due_at
+        ? (order.due_at instanceof Date ? order.due_at.toISOString() : String(order.due_at))
+        : null,
       due_date: order.due_date
         ? order.due_date instanceof Date
           ? order.due_date.toISOString().slice(0, 10)
@@ -113,6 +119,10 @@ async function buildView(
       }),
     },
     items,
+    push: {
+      vapid_public_key: vapidPublicKey,
+      push_tag: pushTagForOrder(String(order.id)),
+    },
     totals: {
       approved_cents: totals.approvedCents,
       pending_cents: totals.pendingCents,
@@ -127,6 +137,7 @@ export async function handlePublicOrder(input: {
   query: QueryFn;
   settings: SettingsLike;
   data: Record<string, unknown>;
+  vapidPublicKey?: string | null;
   audit?: (action: string, meta: Record<string, unknown>) => Promise<void>;
 }): Promise<PublicOrderResult> {
   const { query, settings, data } = input;
@@ -159,7 +170,8 @@ export async function handlePublicOrder(input: {
     const rows = await query(
       `update order_items
           set approval = $3, decided_at = now(), decided_by = 'cliente', updated_at = now()
-        where id = $1 and order_id = $2 and approval = 'pendente'
+        where id = $1 and order_id = $2
+          and (approval = 'pendente' or decided_by = 'cliente')
         returning id`,
       [itemId, order.id, decision],
     );
@@ -168,7 +180,7 @@ export async function handlePublicOrder(input: {
       return {
         ok: false,
         status: 409,
-        body: { error: 'Este item não está mais aguardando decisão. Atualize a página.' },
+        body: { error: 'Este item não pode ser alterado pelo link. Fale com a oficina.' },
       };
     }
     await query(
@@ -180,8 +192,16 @@ export async function handlePublicOrder(input: {
                 ) then 'em_servico'
                 else 'diagnosticando'
               end,
-              status_changed_at = now(), updated_at = now()
-        where id = $1 and status = 'aguardando_aprovacao'
+              status_changed_at = case
+                when status = (case
+                  when exists (
+                    select 1 from order_items
+                     where order_id = $1 and approval = 'aprovado'
+                  ) then 'em_servico' else 'diagnosticando' end)
+                then status_changed_at else now() end,
+              updated_at = now()
+        where id = $1
+          and status in ('aguardando_aprovacao', 'diagnosticando', 'em_servico')
           and not exists (select 1 from order_items where order_id = $1 and approval = 'pendente')
         returning id`,
       [order.id],
@@ -191,11 +211,11 @@ export async function handlePublicOrder(input: {
     });
     const fresh = await findOrderByToken(query, token);
     if (!fresh) return generic();
-    return { ok: true, status: 200, body: await buildView(query, settings, fresh) };
+    return { ok: true, status: 200, body: await buildView(query, settings, fresh, input.vapidPublicKey || null) };
   }
 
   if (data.action !== undefined) {
     return { ok: false, status: 400, body: { error: 'Ação inválida.' } };
   }
-  return { ok: true, status: 200, body: await buildView(query, settings, order) };
+  return { ok: true, status: 200, body: await buildView(query, settings, order, input.vapidPublicKey || null) };
 }

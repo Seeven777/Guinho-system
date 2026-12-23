@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireAdmin, requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { badRequest, intInRange, isUuid, noStore, readJson, str } from '@/lib/validate';
+import { notifyBudgetPending } from '@/lib/push';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -86,6 +87,9 @@ export async function PATCH(request: Request, ctx: Ctx) {
     );
     if (!rows.length) return NextResponse.json({ error: 'Item não encontrado.' }, { status: 404 });
     await audit(access.profile.id, 'order.item_updated', { item_id: id, order_id: rows[0].order_id });
+    if (data.approval === 'pendente') {
+      await notifyBudgetPending(String(rows[0].order_id), id);
+    }
     return NextResponse.json({ ok: true }, { headers: noStore });
   } catch (e) {
     console.error('[items] patch erro', e instanceof Error ? e.message : e);

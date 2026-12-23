@@ -58,6 +58,7 @@ export type Order = {
   notes: string | null;
   status: OrderStatus;
   due_date: string | null;
+  due_at: string | null;
   is_example: boolean;
   created_at: string;
   updated_at: string;

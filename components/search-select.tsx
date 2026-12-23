@@ -1,19 +1,22 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 import {
-  mergeRecentLabels, normalizeSearch, searchOptions, type SearchOption,
+  mergeRecentLabels, normalizeSearch, resolveSelectionBlur,
+  selectionOptionsForReopen, type SearchOption,
 } from '@/lib/pure';
 
 export type { SearchOption };
+
+export type SearchSelectSource = 'typing' | 'option' | 'free-text' | 'clear';
 
 type Props = {
   id?: string;
   label: string;
   value: string;
   options: SearchOption[];
-  onChange: (value: string, option?: SearchOption) => void;
+  onChange: (value: string, option?: SearchOption, source?: SearchSelectSource) => void;
   placeholder?: string;
   hint?: string;
   disabled?: boolean;
@@ -41,9 +44,13 @@ function readRecents(key?: string): string[] {
 }
 
 /**
- * Pesquisa compacta para seleções comuns. Um campo só, sem fileira de chips:
- * tocar mostra recentes/frequentes; digitar filtra sem acento/caixa;
- * selecionar fecha sem roubar o rascunho dos outros campos.
+ * Pesquisa compacta para seleções comuns. Um campo só, sem fileira de chips.
+ *
+ * Valor escolhido e texto da busca são coisas separadas: tocar num campo já
+ * preenchido reabre a lista com as alternativas (a atual marcada), sem
+ * precisar apagar tudo para trocar. Digitar filtra sem acento/caixa; sair
+ * sem escolher mantém a escolha atual; texto livre continua valendo onde
+ * faz sentido.
  */
 export function SearchSelect({
   id, label, value, options, onChange, placeholder, hint, disabled, required,
@@ -54,10 +61,16 @@ export function SearchSelect({
   const inputId = id || `search-${generatedId}`;
   const listId = `${inputId}-list`;
   const [open, setOpen] = useState(false);
+  // null = mostrando o valor escolhido; string = buscando (começa vazia).
+  const [query, setQuery] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [recents, setRecents] = useState<string[]>(() => readRecents(recentKey));
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [committedValue, setCommittedValue] = useState(value);
+
+  const searching = query !== null;
+  const searchText = query ?? '';
 
   const weightedOptions = useMemo(() => {
     if (!recents.length) return options;
@@ -69,12 +82,15 @@ export function SearchSelect({
   }, [options, recents]);
 
   const results = useMemo(
-    () => searchOptions(weightedOptions, value, maxResults),
-    [weightedOptions, value, maxResults],
+    () => selectionOptionsForReopen(weightedOptions, searchText, committedValue, maxResults),
+    [weightedOptions, searchText, committedValue, maxResults],
   );
-  const exact = results.some((option) => normalizeSearch(option.label) === normalizeSearch(value));
-  const showFreeText = allowFreeText && value.trim().length > 0 && !exact;
+  const exact = results.some((option) => normalizeSearch(option.label) === normalizeSearch(searchText));
+  const showFreeText = allowFreeText && searchText.trim().length > 0 && !exact;
   const rowCount = results.length + (showFreeText ? 1 : 0) + (footerAction ? 1 : 0);
+  const footerSelected = Boolean(
+    footerAction && normalizeSearch(committedValue) === normalizeSearch(footerAction.label),
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -94,24 +110,31 @@ export function SearchSelect({
     } catch { /* sem storage, tudo bem */ }
   }
 
-  function choose(option: SearchOption) {
-    remember(option.label);
-    onChange(option.label, option);
+  function closeAndBlur() {
     setOpen(false);
+    setQuery(null);
     inputRef.current?.blur();
   }
 
-  function chooseFreeText() {
-    remember(value.trim());
-    onChange(value.trim());
-    setOpen(false);
-    inputRef.current?.blur();
+  function choose(option: SearchOption) {
+    remember(option.label);
+    setCommittedValue(option.value || option.label);
+    onChange(option.value || option.label, option, 'option');
+    closeAndBlur();
+  }
+
+  function chooseFreeText(text = searchText.trim()) {
+    if (!text) return;
+    remember(text);
+    setCommittedValue(text);
+    onChange(text, undefined, 'free-text');
+    closeAndBlur();
   }
 
   function chooseFooter() {
+    if (footerAction) setCommittedValue(footerAction.label);
     footerAction?.onSelect();
-    setOpen(false);
-    inputRef.current?.blur();
+    closeAndBlur();
   }
 
   function chooseActive() {
@@ -119,6 +142,53 @@ export function SearchSelect({
     else if (showFreeText && active === results.length) chooseFreeText();
     else if (footerAction) chooseFooter();
   }
+
+  function openSearch() {
+    if (disabled) return;
+    setCommittedValue(value);
+    setQuery('');
+    setOpen(true);
+    setActive(0);
+    // Com o teclado do iOS aberto, garante o campo visível sem pular a tela.
+    window.setTimeout(() => {
+      wrapRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }, 260);
+  }
+
+  function settleOnBlur() {
+    if (!searching) {
+      setOpen(false);
+      return;
+    }
+    const resolved = resolveSelectionBlur({
+      query: searchText,
+      currentValue: committedValue,
+      options: weightedOptions,
+      allowFreeText,
+    });
+    if (resolved.action === 'choose-option') {
+      // Só confirma se mudou de verdade; igual ao atual não re-dispara efeitos.
+      if (normalizeSearch(resolved.option.value || resolved.option.label) !== normalizeSearch(committedValue)) {
+        remember(resolved.option.label);
+        setCommittedValue(resolved.option.value || resolved.option.label);
+        onChange(resolved.option.value || resolved.option.label, resolved.option, 'option');
+      }
+    } else if (resolved.action === 'use-free-text') {
+      if (resolved.value !== committedValue) {
+        remember(resolved.value);
+        setCommittedValue(resolved.value);
+        onChange(resolved.value, undefined, 'free-text');
+      }
+    } else if (allowFreeText && value !== committedValue) {
+      // Digitou e apagou tudo: volta para o valor de antes de abrir a busca.
+      onChange(committedValue, undefined, 'typing');
+    }
+    setOpen(false);
+    setQuery(null);
+  }
+
+  const showClearQuery = searching && searchText.length > 0;
+  const showClearValue = !searching && Boolean(value) && allowFreeText;
 
   return (
     <div className="field search-select" ref={wrapRef}>
@@ -136,26 +206,37 @@ export function SearchSelect({
           autoCorrect="off"
           autoCapitalize={autoCapitalize}
           spellCheck={false}
-          required={required}
+          required={required && !searching}
           disabled={disabled}
-          value={value}
-          placeholder={placeholder || 'Buscar…'}
+          value={searching ? searchText : value}
+          placeholder={
+            searching && committedValue
+              ? `Atual: ${committedValue} — buscar outra…`
+              : placeholder || 'Buscar…'
+          }
           role="combobox"
           aria-expanded={open}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={open && rowCount ? `${inputId}-option-${active}` : undefined}
-          onFocus={() => { setOpen(true); setActive(0); }}
+          aria-activedescendant={open && rowCount ? `${inputId}-option-${Math.min(active, rowCount - 1)}` : undefined}
+          onFocus={openSearch}
+          onClick={() => { if (!open) openSearch(); }}
+          onBlur={settleOnBlur}
           onChange={(event) => {
-            onChange(event.target.value);
+            const next = event.target.value;
+            setQuery(next);
             setOpen(true);
             setActive(0);
+            // Texto livre já entra no rascunho enquanto digita (não perde se
+            // fechar o app); a confirmação "usei este texto" vem ao escolher
+            // ou sair do campo. Campo fechado só muda ao escolher uma opção.
+            if (allowFreeText) onChange(next, undefined, 'typing');
           }}
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown') {
               event.preventDefault();
-              setOpen(true);
-              setActive((current) => Math.min(rowCount - 1, current + 1));
+              if (!open) openSearch();
+              else setActive((current) => Math.min(Math.max(rowCount - 1, 0), current + 1));
             } else if (event.key === 'ArrowUp') {
               event.preventDefault();
               setActive((current) => Math.max(0, current - 1));
@@ -163,34 +244,67 @@ export function SearchSelect({
               event.preventDefault();
               chooseActive();
             } else if (event.key === 'Escape') {
-              setOpen(false);
+              event.preventDefault();
+              if (allowFreeText && value !== committedValue) {
+                onChange(committedValue, undefined, 'typing');
+              }
+              closeAndBlur();
             }
           }}
         />
-        {value && !disabled && (
+        {!disabled && (showClearQuery || showClearValue ? (
           <button
             type="button"
             className="search-clear"
-            aria-label={`Limpar ${label}`}
+            aria-label={showClearQuery ? `Limpar busca de ${label}` : `Limpar ${label}`}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              onChange('');
+              if (showClearQuery) {
+                setQuery('');
+                setActive(0);
+                inputRef.current?.focus();
+                return;
+              }
+              setCommittedValue('');
+              onChange('', undefined, 'clear');
+              setQuery('');
               setOpen(true);
+              setActive(0);
               inputRef.current?.focus();
             }}
           >
             <X size={19} aria-hidden="true" />
           </button>
-        )}
+        ) : (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label={`Trocar ${label}`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (open) closeAndBlur();
+              else {
+                inputRef.current?.focus();
+                openSearch();
+              }
+            }}
+          >
+            <ChevronDown size={20} aria-hidden="true" />
+          </button>
+        ))}
       </div>
 
       {open && !disabled && (
         <div className="search-results" id={listId} role="listbox" aria-label={`Sugestões de ${label}`}>
-          {!value.trim() && results.length > 0 && (
-            <p className="search-results-title">{recents.length ? 'Recentes e frequentes' : 'Sugestões'}</p>
+          {!searchText.trim() && (results.length > 0 || footerAction) && (
+            <p className="search-results-title">
+              {committedValue
+                ? `Atual: ${committedValue} · toque em outra para trocar`
+                : recents.length ? 'Recentes e frequentes' : 'Sugestões'}
+            </p>
           )}
           {results.map((option, index) => {
-            const selected = normalizeSearch(option.label) === normalizeSearch(value);
+            const selected = normalizeSearch(option.value || option.label) === normalizeSearch(committedValue);
             return (
               <button
                 key={option.id}
@@ -220,23 +334,36 @@ export function SearchSelect({
               className={`search-option ${active === results.length ? 'active' : ''}`}
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(results.length)}
-              onClick={chooseFreeText}
+              onClick={() => chooseFreeText()}
             >
               <span className="search-option-main">
-                <span>Usar “{value.trim()}”</span>
+                <span>Usar “{searchText.trim()}”</span>
                 <small>Texto novo, sem precisar cadastrar antes</small>
               </span>
             </button>
           )}
-          {results.length === 0 && !showFreeText && !footerAction && (
-            <p className="search-empty">{emptyText}</p>
+          {results.length === 0 && !showFreeText && (
+            <div className="search-empty">
+              <p style={{ margin: 0 }}>{emptyText}</p>
+              {searchText.trim() && (
+                <button
+                  type="button"
+                  className="btn small-btn ghost"
+                  style={{ marginTop: 8 }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { setQuery(''); setActive(0); inputRef.current?.focus(); }}
+                >
+                  Ver todas as opções
+                </button>
+              )}
+            </div>
           )}
           {footerAction && (
             <button
               id={`${inputId}-option-${results.length + (showFreeText ? 1 : 0)}`}
               type="button"
               role="option"
-              aria-selected={false}
+              aria-selected={footerSelected}
               className={`search-option footer ${active === rowCount - 1 ? 'active' : ''}`}
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(rowCount - 1)}
@@ -246,6 +373,7 @@ export function SearchSelect({
                 <span>{footerAction.label}</span>
                 {footerAction.detail && <small>{footerAction.detail}</small>}
               </span>
+              {footerSelected && <Check size={19} aria-hidden="true" />}
             </button>
           )}
         </div>

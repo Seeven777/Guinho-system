@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS service_orders (
                    CHECK (status IN ('chegou','diagnosticando','aguardando_aprovacao',
                                      'aguardando_peca','em_servico','pronta','entregue_paga')),
   due_date         date,
+  due_at           timestamptz,
   -- Link público DESTA OS (QR/WhatsApp): só o hash SHA-256 fica no banco.
   public_token_hash text,
   token_created_at timestamptz,
@@ -107,6 +108,7 @@ CREATE TABLE IF NOT EXISTS service_orders (
 CREATE INDEX IF NOT EXISTS ix_orders_status ON service_orders (status, status_changed_at DESC);
 CREATE INDEX IF NOT EXISTS ix_orders_created ON service_orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_orders_due ON service_orders (due_date) WHERE status <> 'entregue_paga';
+CREATE INDEX IF NOT EXISTS ix_orders_due_at ON service_orders (due_at) WHERE status <> 'entregue_paga';
 CREATE INDEX IF NOT EXISTS ix_orders_example ON service_orders (is_example) WHERE is_example;
 -- Compat: banco antigo reexecutando o 001 ganha a coluna (backfill é no 002).
 ALTER TABLE service_orders
@@ -114,7 +116,8 @@ ALTER TABLE service_orders
   ADD COLUMN IF NOT EXISTS public_token_hash text,
   ADD COLUMN IF NOT EXISTS token_created_at timestamptz,
   ADD COLUMN IF NOT EXISTS token_revoked_at timestamptz,
-  ADD COLUMN IF NOT EXISTS vehicle_unspecified boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS vehicle_unspecified boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS due_at timestamptz;
 CREATE INDEX IF NOT EXISTS ix_orders_customer ON service_orders (customer_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_public_token
   ON service_orders (public_token_hash) WHERE public_token_hash IS NOT NULL;
@@ -235,3 +238,33 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_audit_created ON audit_logs (created_at DESC);
+
+-- Notificações Web Push do cliente, vinculadas somente à OS do link.
+-- Rotacionar/revogar o link apaga as assinaturas; excluir a OS apaga em cascata.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id     uuid NOT NULL REFERENCES service_orders(id) ON DELETE CASCADE,
+  endpoint     text NOT NULL CHECK (char_length(endpoint) BETWEEN 20 AND 2048),
+  p256dh       text NOT NULL CHECK (char_length(p256dh) BETWEEN 40 AND 200),
+  auth         text NOT NULL CHECK (char_length(auth) BETWEEN 10 AND 100),
+  user_agent   text CHECK (user_agent IS NULL OR char_length(user_agent) <= 300),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (order_id, endpoint)
+);
+CREATE INDEX IF NOT EXISTS ix_push_subs_order
+  ON push_subscriptions (order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS push_deliveries (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  subscription_id uuid NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+  order_id        uuid NOT NULL REFERENCES service_orders(id) ON DELETE CASCADE,
+  event_key       text NOT NULL CHECK (char_length(event_key) BETWEEN 1 AND 200),
+  status          text NOT NULL DEFAULT 'reserved'
+                  CHECK (status IN ('reserved','sent','failed')),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  sent_at         timestamptz,
+  UNIQUE (subscription_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS ix_push_deliveries_order
+  ON push_deliveries (order_id, created_at DESC);
