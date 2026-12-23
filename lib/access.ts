@@ -16,23 +16,34 @@ export function adminEmails(): string[] {
  * Signup sem perfil e fora de ADMIN_EMAILS não acessa nada.
  */
 export async function currentProfile(
-  knownUser?: { id: string; email: string; name: string } | null,
+  knownUser?: { id: string; email: string; name: string; emailVerified?: boolean } | null,
 ): Promise<Profile | null> {
   const user = knownUser !== undefined ? knownUser : await sessionUser();
   if (!user) return null;
   const rows = await db().query(
-    'select full_name, email, role from app_profiles where auth_user_id = $1 and is_active = true limit 1',
-    [user.id],
+    `select auth_user_id, full_name, email, role, is_active
+       from app_profiles
+      where auth_user_id = $1 or lower(email) = $2
+      order by (auth_user_id = $1) desc
+      limit 1`,
+    [user.id, user.email],
   );
-  const profile = rows[0] as { full_name: string; email: string; role: Profile['role'] } | undefined;
-  if (profile) return { id: user.id, name: profile.full_name, email: profile.email, role: profile.role };
+  const profile = rows[0] as
+    | { auth_user_id: string; full_name: string; email: string; role: Profile['role']; is_active: boolean }
+    | undefined;
+  if (profile) {
+    // Perfil desativado ou e-mail ligado a outro usuário nunca é reativado
+    // automaticamente pelo bootstrap.
+    if (profile.auth_user_id !== user.id || !profile.is_active) return null;
+    return { id: user.id, name: profile.full_name, email: profile.email, role: profile.role };
+  }
 
-  if (adminEmails().includes(user.email)) {
+  if (user.emailVerified === true && adminEmails().includes(user.email)) {
     const name = user.name.trim().length >= 2 ? user.name.trim() : 'Administrador';
     await db().query(
       `insert into app_profiles(auth_user_id, full_name, email, role, is_active)
        values ($1,$2,$3,'admin',true)
-       on conflict (auth_user_id) do update set is_active = true, role = 'admin', updated_at = now()`,
+       on conflict (auth_user_id) do nothing`,
       [user.id, name, user.email],
     );
     await audit(user.id, 'access.bootstrap_admin', { email: user.email });

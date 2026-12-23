@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireProfile } from '@/lib/access';
+import { requireAdmin } from '@/lib/access';
 import { db } from '@/lib/db';
 import { badRequest, intInRange, noStore, readJson, str } from '@/lib/validate';
 
@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  const access = await requireProfile();
+  const access = await requireAdmin();
   if ('error' in access) return access.error;
   const data = await readJson(request);
   if (!data) return badRequest('Dados inválidos.');

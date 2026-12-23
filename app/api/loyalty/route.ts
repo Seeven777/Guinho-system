@@ -23,11 +23,18 @@ export async function POST(request: Request) {
     const settings = await getSettings();
     if (data.action === 'redeem') {
       const rows = await db().query(
-        `update loyalty_accounts
-            set stamps = stamps - $2, total_redeemed = total_redeemed + 1, updated_at = now()
-          where id = $1 and stamps >= $2
-          returning id, stamps`,
-        [accountId, settings.loyalty_goal],
+        `with updated as (
+           update loyalty_accounts
+              set stamps = stamps - $2, total_redeemed = total_redeemed + 1, updated_at = now()
+            where id = $1 and stamps >= $2
+            returning id, stamps
+         ), event as (
+           insert into loyalty_events(account_id, type, stamps_delta, note, created_by)
+           select id, 'redeem', -$2, $3, $4 from updated
+           returning id
+         )
+         select id, stamps from updated where exists (select 1 from event)`,
+        [accountId, settings.loyalty_goal, settings.loyalty_reward, access.profile.id],
       );
       if (!rows.length) {
         return NextResponse.json(
@@ -35,29 +42,43 @@ export async function POST(request: Request) {
           { status: 409 },
         );
       }
-      await db().query(
-        `insert into loyalty_events(account_id, type, stamps_delta, note, created_by)
-         values ($1,'redeem',$2,$3,$4)`,
-        [accountId, -settings.loyalty_goal, settings.loyalty_reward, access.profile.id],
-      );
       await audit(access.profile.id, 'loyalty.redeemed', { account_id: accountId, reward: settings.loyalty_reward });
       return NextResponse.json({ ok: true, stamps: rows[0].stamps }, { headers: noStore });
     }
 
     if (data.action === 'adjust') {
+      if (access.profile.role !== 'admin') {
+        return NextResponse.json({ error: 'Só o admin ajusta carimbos manualmente.' }, { status: 403 });
+      }
       const delta = intInRange(data.delta, -50, 50);
       if (delta === null || delta === 0) return badRequest('Ajuste inválido.');
       const rows = await db().query(
-        'update loyalty_accounts set stamps = greatest(0, stamps + $2), updated_at = now() where id = $1 returning id, stamps',
-        [accountId, delta],
-      );
-      if (!rows.length) return NextResponse.json({ error: 'Conta não encontrada.' }, { status: 404 });
-      await db().query(
-        `insert into loyalty_events(account_id, type, stamps_delta, note, created_by)
-         values ($1,'adjust',$2,'Ajuste manual',$3)`,
+        `with locked as (
+           select id, stamps as before_stamps
+             from loyalty_accounts
+            where id = $1
+            for update
+         ), updated as (
+           update loyalty_accounts a
+              set stamps = greatest(0, a.stamps + $2), updated_at = now()
+             from locked l
+            where a.id = l.id
+            returning a.id, a.stamps, l.before_stamps
+         ), event as (
+           insert into loyalty_events(account_id, type, stamps_delta, note, created_by)
+           select id, 'adjust', stamps - before_stamps, 'Ajuste manual', $3
+             from updated
+            where stamps <> before_stamps
+           returning id
+         )
+         select id, stamps, stamps - before_stamps as applied_delta from updated`,
         [accountId, delta, access.profile.id],
       );
-      await audit(access.profile.id, 'loyalty.adjusted', { account_id: accountId, delta });
+      if (!rows.length) return NextResponse.json({ error: 'Conta não encontrada.' }, { status: 404 });
+      await audit(access.profile.id, 'loyalty.adjusted', {
+        account_id: accountId,
+        delta: Number(rows[0].applied_delta),
+      });
       return NextResponse.json({ ok: true, stamps: rows[0].stamps }, { headers: noStore });
     }
 

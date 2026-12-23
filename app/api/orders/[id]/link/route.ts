@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireProfile } from '@/lib/access';
 import { audit } from '@/lib/db';
 import {
-  getOrderLinkState, revokeOrderToken, rotateOrderToken,
+  getOrderLinkState, revokeOrderToken, rotateOrderToken, tokenFingerprint,
 } from '@/lib/order-link';
 import { buildOrderLink } from '@/lib/pure';
 import { badRequest, isUuid, noStore, readJson } from '@/lib/validate';
@@ -44,13 +44,14 @@ export async function POST(request: Request, ctx: Ctx) {
       return NextResponse.json({ error: 'OS não encontrada.' }, { status: 404 });
     }
     await audit(access.profile.id, 'order.link_rotated', { order_id: id });
-    const origin = new URL(request.url).origin;
+    const origin = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || new URL(request.url).origin;
     return NextResponse.json(
       {
         ok: true,
         has_public_link: true,
         public_token: token,
         public_link: buildOrderLink(origin, token),
+        public_link_fingerprint: tokenFingerprint(token),
       },
       { headers: noStore },
     );

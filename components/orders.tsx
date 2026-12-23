@@ -27,30 +27,54 @@ const LINK_KEY = 'guinho-order-links';
 const SHOW_QR_KEY = 'guinho-show-qr-order';
 const NOVA_OS_DRAFT_KEY = 'guinho-nova-os-draft';
 
-function readMap(key: string): Record<string, string> {
+type StoredOrderToken = { token: string; fingerprint: string };
+
+function readMap(key: string): Record<string, StoredOrderToken> {
   try {
-    return JSON.parse(localStorage.getItem(key) || sessionStorage.getItem(key) || '{}') as Record<string, string>;
+    const parsed = JSON.parse(
+      localStorage.getItem(key) || sessionStorage.getItem(key) || '{}',
+    ) as Record<string, unknown>;
+    const map: Record<string, StoredOrderToken> = {};
+    for (const [orderId, value] of Object.entries(parsed)) {
+      if (
+        value && typeof value === 'object' &&
+        typeof (value as StoredOrderToken).token === 'string' &&
+        typeof (value as StoredOrderToken).fingerprint === 'string'
+      ) {
+        map[orderId] = value as StoredOrderToken;
+      }
+    }
+    return map;
   } catch {
     return {};
   }
 }
-function writeMap(key: string, map: Record<string, string>) {
+function writeMap(key: string, map: Record<string, StoredOrderToken>) {
   try {
     localStorage.setItem(key, JSON.stringify(map));
   } catch { /* sem storage, tudo bem */ }
 }
-export function rememberOrderToken(orderId: string, token: string) {
+export function rememberOrderToken(orderId: string, token: string, fingerprint: string) {
   const map = readMap(LINK_KEY);
-  map[orderId] = token;
+  map[orderId] = { token, fingerprint };
   writeMap(LINK_KEY, map);
 }
-export function knownOrderToken(orderId: string): string | null {
-  return readMap(LINK_KEY)[orderId] || null;
+export function knownOrderToken(orderId: string, fingerprint: string | null): string | null {
+  if (!fingerprint) return null;
+  const stored = readMap(LINK_KEY)[orderId];
+  return stored?.fingerprint === fingerprint ? stored.token : null;
 }
 export function forgetOrderToken(orderId: string) {
   const map = readMap(LINK_KEY);
   delete map[orderId];
   writeMap(LINK_KEY, map);
+}
+export function clearOrderTokens() {
+  try {
+    localStorage.removeItem(LINK_KEY);
+    sessionStorage.removeItem(LINK_KEY);
+    sessionStorage.removeItem(SHOW_QR_KEY);
+  } catch { /* sem storage, tudo bem */ }
 }
 
 const ORIGIN_LABEL = {
@@ -157,7 +181,7 @@ export function MotosView({ ctx }: { ctx: PanelCtx }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.state.orders, search, filter]);
 
-  if (selected) return <OrderDetail ctx={ctx} order={selected} />;
+  if (selected) return <OrderDetail key={selected.id} ctx={ctx} order={selected} />;
 
   async function advance(order: Order) {
     const next = nextStatus(order.status);
@@ -390,7 +414,7 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     await run(async () => {
-      const created = await api<{ id: string; customer_id: string; public_token: string }>('/api/orders', {
+      const created = await api<{ id: string; customer_id: string; public_token: string; public_link_fingerprint: string }>('/api/orders', {
         method: 'POST',
         body: {
           customer_name: form.customer_name,
@@ -402,7 +426,7 @@ export function NovaOsView({ ctx }: { ctx: PanelCtx }) {
           due_date: form.due_date || null,
         },
       });
-      rememberOrderToken(created.id, created.public_token);
+      rememberOrderToken(created.id, created.public_token, created.public_link_fingerprint);
       try {
         localStorage.removeItem(NOVA_OS_DRAFT_KEY);
         sessionStorage.setItem(SHOW_QR_KEY, created.id);
@@ -666,6 +690,7 @@ function OrderDetail({ ctx, order }: { ctx: PanelCtx; order: Order }) {
             setConfirmDelete(false);
             void run(async () => {
               await api(`/api/orders/${order.id}`, { method: 'DELETE' });
+              forgetOrderToken(order.id);
               ctx.setSelectedOrderId(null);
               await ctx.reload();
               ctx.toast('OS excluída.');
@@ -680,16 +705,16 @@ function OrderDetail({ ctx, order }: { ctx: PanelCtx; order: Order }) {
 /* ------------------------------------------------- link desta OS / QR */
 function ClientLinkPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
   const { busy, error, run } = useBusyAction();
-  const [token, setToken] = useState<string | null>(() => knownOrderToken(order.id));
+  const [token, setToken] = useState<string | null>(() => knownOrderToken(order.id, order.public_link_fingerprint));
   const [showQr, setShowQr] = useState(false);
   const [confirm, setConfirm] = useState<'rotate' | 'revoke' | null>(null);
   const settings = ctx.state.settings;
-  const link = token ? buildOrderLink(appOrigin(), token) : null;
+  const link = token ? buildOrderLink(ctx.state.public_app_url || appOrigin(), token) : null;
 
   // Logo após criar a OS, já abre o QR em tela cheia para mostrar ao cliente.
   useEffect(() => {
     try {
-      if (sessionStorage.getItem(SHOW_QR_KEY) === order.id && knownOrderToken(order.id)) {
+      if (sessionStorage.getItem(SHOW_QR_KEY) === order.id && knownOrderToken(order.id, order.public_link_fingerprint)) {
         sessionStorage.removeItem(SHOW_QR_KEY);
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setShowQr(true);
@@ -712,11 +737,11 @@ function ClientLinkPanel({ ctx, order }: { ctx: PanelCtx; order: Order }) {
   async function rotateLink() {
     setConfirm(null);
     await run(async () => {
-      const res = await api<{ public_token: string }>(`/api/orders/${order.id}/link`, {
+      const res = await api<{ public_token: string; public_link_fingerprint: string }>(`/api/orders/${order.id}/link`, {
         method: 'POST',
         body: { action: 'rotate' },
       });
-      rememberOrderToken(order.id, res.public_token);
+      rememberOrderToken(order.id, res.public_token, res.public_link_fingerprint);
       setToken(res.public_token);
       await ctx.reload();
       ctx.toast('Novo link desta moto gerado. O anterior parou de funcionar.');

@@ -10,7 +10,7 @@ import {
 } from '@/lib/pure';
 import type { PanelState } from '@/lib/types';
 import { authClient } from '@/lib/auth/client';
-import { MotosView, NovaOsView } from './orders';
+import { MotosView, NovaOsView, clearOrderTokens } from './orders';
 import { CaixaView, EstoqueView } from './estoque-caixa';
 import { AjustesView, speakSummary } from './ajustes';
 import { BackHome, api, type PanelCtx, type ToastState, type View } from './ui';
@@ -85,7 +85,7 @@ export function Panel() {
   const alerts = useMemo<WorkshopAlert[]>(() => {
     if (!state || !state.settings.alerts_enabled) return [];
     return computeAlerts(
-      state.orders.map((o) => {
+      state.orders.filter((o) => !o.is_example).map((o) => {
         const totals = orderTotals(o.items, o.paid_cents);
         return {
           id: o.id, customer_name: o.customer_name, model: o.model, status: o.status,
@@ -93,7 +93,7 @@ export function Panel() {
           pending_items: totals.pendingCount, balance_cents: totals.balanceCents,
         };
       }),
-      state.stock,
+      state.stock.filter((s) => !s.is_example),
     );
   }, [state]);
 
@@ -122,10 +122,12 @@ export function Panel() {
     state, reload, go, toast, selectedOrderId, setSelectedOrderId,
   };
 
-  const openOrders = state.orders.filter((o) => o.status !== 'entregue_paga');
-  const readyCount = state.orders.filter((o) => o.status === 'pronta').length;
-  const lowStock = state.stock.filter((s) => s.quantity <= s.min_quantity).length;
-  const receivable = state.orders.reduce(
+  const realOrders = state.orders.filter((o) => !o.is_example);
+  const realStock = state.stock.filter((s) => !s.is_example);
+  const openOrders = realOrders.filter((o) => o.status !== 'entregue_paga');
+  const readyCount = realOrders.filter((o) => o.status === 'pronta').length;
+  const lowStock = realStock.filter((s) => s.quantity <= s.min_quantity).length;
+  const receivable = realOrders.reduce(
     (sum, o) => sum + orderTotals(o.items, o.paid_cents).balanceCents, 0,
   );
   const redeemReady = state.loyalty.filter(
@@ -173,6 +175,7 @@ export function Panel() {
             <button type="button" className="menu-item" onClick={() => go('ajustes')}><Settings size={22} aria-hidden="true" /> Ajustes</button>
             <hr className="divider" />
             <button type="button" className="menu-item" onClick={async () => {
+              clearOrderTokens();
               await authClient.signOut().catch(() => undefined);
               router.replace('/login');
             }}>
@@ -230,8 +233,8 @@ export function Panel() {
                   <span className="card-phrase">Essencial do dia a dia.</span>
                 </span>
                 <span className="card-metric">
-                  <strong>{state.stock.length}</strong>
-                  <span>{state.stock.length === 1 ? 'item' : 'itens'}{lowStock ? ` · ${lowStock} pra repor` : ' · nada em falta'}</span>
+                  <strong>{realStock.length}</strong>
+                  <span>{realStock.length === 1 ? 'item' : 'itens'}{lowStock ? ` · ${lowStock} pra repor` : ' · nada em falta'}</span>
                 </span>
               </button>
 

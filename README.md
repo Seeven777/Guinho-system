@@ -100,6 +100,8 @@ Aplique em ordem, todas idempotentes:
    `vehicle_unspecified` (“não sei o modelo ainda”).
 4. Migration `004` em `neon/` — remove tabelas/colunas legadas que não são
    mais usadas, sem tocar OS, itens, pagamentos, estoque ou carimbos.
+5. `neon/005_hardening.sql` — um convite pendente por e-mail e consistência
+   de convite aceito/revogado.
 
 OS existentes ganham link novo em “Gerar link/QR desta moto”; OS novas já
 nascem com o link da própria OS.
@@ -122,7 +124,8 @@ nascem com o link da própria OS.
 - Token `/c/<token>` é **por OS**: só hash no banco, rate-limit, erro
   genérico e resposta mínima.
 - Dinheiro sempre em centavos; datas em `America/Sao_Paulo`.
-- Ajustes, convites, exemplos e exportação: só admin.
+- Ajustes, convites, exemplos, exportação, catálogo e exclusões: só admin.
+- Item de orçamento já decidido só muda depois de voltar para “aguardando”.
 - Ações relevantes vão para `audit_logs`.
 
 ## Testes e smoke

@@ -24,7 +24,7 @@ type SettingsLike = {
   workshop_name: string;
   address: string;
   hours_text: string;
-  maps_url: string;
+  maps_url: string | null;
   whatsapp: string | null;
   pix_key: string | null;
   pix_receiver_name: string | null;
@@ -85,7 +85,7 @@ async function buildView(
       name: settings.workshop_name,
       address: settings.address,
       hours_text: settings.hours_text,
-      maps_url: settings.maps_url,
+      maps_url: settings.maps_url || null,
       whatsapp: settings.whatsapp,
       // Pix só quando há saldo nesta OS: nada além do necessário.
       pix_key: totals.balanceCents > 0 ? settings.pix_key : null,
@@ -99,7 +99,11 @@ async function buildView(
       vehicle_label: vehicleLabel({ model, vehicle_unspecified: vehicleUnspecified }),
       complaint: (order.complaint as string) || null,
       status,
-      due_date: order.due_date ? String(order.due_date).slice(0, 10) : null,
+      due_date: order.due_date
+        ? order.due_date instanceof Date
+          ? order.due_date.toISOString().slice(0, 10)
+          : String(order.due_date).slice(0, 10)
+        : null,
       created_at: new Date(String(order.created_at)).toISOString(),
       status_changed_at: new Date(String(order.status_changed_at)).toISOString(),
       next_step: nextStepForClient({
@@ -145,8 +149,12 @@ export async function handlePublicOrder(input: {
     if (!uuid.test(itemId) || (decision !== 'aprovado' && decision !== 'recusado')) {
       return { ok: false, status: 400, body: { error: 'Decisão inválida.' } };
     }
-    if (order.status === 'entregue_paga') {
-      return { ok: false, status: 409, body: { error: 'Esta moto já foi entregue. Fale com a oficina.' } };
+    if (order.status === 'entregue_paga' || order.status === 'pronta') {
+      return {
+        ok: false,
+        status: 409,
+        body: { error: 'Esta moto já está pronta ou foi entregue. Fale com a oficina.' },
+      };
     }
     const rows = await query(
       `update order_items
@@ -164,7 +172,15 @@ export async function handlePublicOrder(input: {
       };
     }
     await query(
-      `update service_orders set status = 'em_servico', status_changed_at = now(), updated_at = now()
+      `update service_orders
+          set status = case
+                when exists (
+                  select 1 from order_items
+                   where order_id = $1 and approval = 'aprovado'
+                ) then 'em_servico'
+                else 'diagnosticando'
+              end,
+              status_changed_at = now(), updated_at = now()
         where id = $1 and status = 'aguardando_aprovacao'
           and not exists (select 1 from order_items where order_id = $1 and approval = 'pendente')
         returning id`,

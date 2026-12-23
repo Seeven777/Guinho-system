@@ -62,7 +62,7 @@ export async function POST(request: Request) {
       order_id: rows[0].id,
       customer_id: customer.id,
     });
-    const origin = new URL(request.url).origin;
+    const origin = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || new URL(request.url).origin;
     return NextResponse.json(
       {
         id: rows[0].id,
@@ -70,6 +70,7 @@ export async function POST(request: Request) {
         vehicle_unspecified: vehicle.vehicle_unspecified,
         public_token: publicToken,
         public_link: buildOrderLink(origin, publicToken),
+        public_link_fingerprint: hashToken(publicToken).slice(0, 16),
         has_public_link: true,
       },
       { status: 201, headers: noStore },

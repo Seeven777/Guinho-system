@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/access';
 import { db, audit } from '@/lib/db';
+import { todayInSaoPaulo } from '@/lib/pure';
 import { noStore } from '@/lib/validate';
 
 export const runtime = 'nodejs';
@@ -55,10 +56,10 @@ export async function POST() {
         `insert into service_orders(customer_name, plate, model, complaint, status, due_date,
                                     is_example, created_by)
          values ($1,$2,$3,$4,$5,
-                 case when $6::int is null then null else (current_date + $6::int) end,
+                 case when $6::int is null then null else ($8::date + $6::int) end,
                  true, $7)
          returning id`,
-        [ex.name, ex.plate, ex.model, ex.complaint, ex.status, ex.dueOffsetDays, access.profile.id],
+        [ex.name, ex.plate, ex.model, ex.complaint, ex.status, ex.dueOffsetDays, access.profile.id, todayInSaoPaulo()],
       );
       const orderId = rows[0].id;
       for (const [i, item] of ex.items.entries()) {

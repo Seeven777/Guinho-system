@@ -15,7 +15,8 @@ const migration004 = readdirSync(join(root, 'neon')).find((name) => name.startsW
 const required = [
   'package.json', 'README.md', '.env.example', '.gitignore',
   'neon/001_init.sql', 'neon/002_customer_identity.sql',
-  'neon/003_order_scoped_client_link.sql', 'app/page.tsx', 'app/login/page.tsx',
+  'neon/003_order_scoped_client_link.sql', 'neon/005_hardening.sql',
+  'app/page.tsx', 'app/login/page.tsx',
   'app/convite/page.tsx', 'app/cliente/page.tsx', 'app/c/[token]/page.tsx',
   'app/api/state/route.ts', 'app/api/public/order/route.ts',
   'app/api/orders/[id]/link/route.ts', 'lib/order-link.ts', 'lib/public-order.ts',
@@ -25,6 +26,9 @@ const required = [
 ];
 for (const file of required) check(`existe ${file}`, existsSync(join(root, file)));
 check('existe migration 004 de remoção legada', Boolean(migration004));
+const sql005 = readFileSync(join(root, 'neon/005_hardening.sql'), 'utf8');
+check('migration 005 convite pendente único',
+  sql005.includes('ix_invites_one_pending_per_email'));
 
 const sql = readFileSync(join(root, 'neon/001_init.sql'), 'utf8');
 for (const table of [

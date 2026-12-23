@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireProfile } from '@/lib/access';
+import { requireAdmin, requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { badRequest, intInRange, isUuid, noStore, readJson, str } from '@/lib/validate';
 
@@ -66,7 +66,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
 }
 
 export async function DELETE(_request: Request, ctx: Ctx) {
-  const access = await requireProfile();
+  const access = await requireAdmin();
   if ('error' in access) return access.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return badRequest('Item de estoque inválido.');

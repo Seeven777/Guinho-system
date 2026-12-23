@@ -72,8 +72,9 @@ function makeDb() {
     if (norm.startsWith('update service_orders')) {
       const order = orders.find((o) => o.id === params[0]);
       const hasPending = items.some((i) => i.order_id === params[0] && i.approval === 'pendente');
+      const hasApproved = items.some((i) => i.order_id === params[0] && i.approval === 'aprovado');
       if (order && order.status === 'aguardando_aprovacao' && !hasPending) {
-        order.status = 'em_servico';
+        order.status = hasApproved ? 'em_servico' : 'diagnosticando';
         return [{ id: order.id }];
       }
       return [];
@@ -185,4 +186,42 @@ test('token revogado para de abrir com erro genérico', async () => {
   });
   assert.equal(res.ok, false);
   assert.equal(res.body.error, GENERIC_PUBLIC_ERROR);
+});
+
+
+test('recusar tudo volta para diagnóstico, não para em serviço', async () => {
+  const db = makeDb();
+  const res = await handlePublicOrder({
+    query: db.query, settings,
+    data: { token: db.tokenA, action: 'decide', item_id: ITEM_A, decision: 'recusado' },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.body.order.status, 'diagnosticando');
+  assert.equal(res.body.totals.balance_cents, 0);
+  assert.equal(res.body.workshop.pix_key, null);
+});
+
+test('cliente não decide item com moto pronta', async () => {
+  const db = makeDb();
+  db.orders[0].status = 'pronta';
+  const res = await handlePublicOrder({
+    query: db.query, settings,
+    data: { token: db.tokenA, action: 'decide', item_id: ITEM_A, decision: 'aprovado' },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 409);
+  assert.equal(db.items.find((i) => i.id === ITEM_A).approval, 'pendente');
+});
+
+test('prazo Date e Maps vazio não quebram a tela do cliente', async () => {
+  const db = makeDb();
+  db.orders[0].due_date = new Date('2026-12-24T00:00:00Z');
+  const res = await handlePublicOrder({
+    query: db.query,
+    settings: { ...settings, maps_url: '' },
+    data: { token: db.tokenA },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.body.order.due_date, '2026-12-24');
+  assert.equal(res.body.workshop.maps_url, null);
 });

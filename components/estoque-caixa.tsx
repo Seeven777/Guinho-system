@@ -264,14 +264,14 @@ export function CaixaView({ ctx }: { ctx: PanelCtx }) {
   const today = todayInSaoPaulo();
   const query = normalizeSearch(search);
 
-  const receivableAll = ctx.state.orders
+  const receivableAll = ctx.state.orders.filter((o) => !o.is_example)
     .map((o) => ({ order: o, totals: orderTotals(o.items, o.paid_cents) }))
     .filter(({ totals }) => totals.balanceCents > 0);
   const receivableTotal = receivableAll.reduce((sum, r) => sum + r.totals.balanceCents, 0);
   const receivable = receivableAll.filter(({ order }) =>
     !query || normalizeSearch(`${order.customer_name} ${order.model || ''} ${order.plate || ''}`).includes(query));
 
-  const recentPayments = ctx.state.orders
+  const recentPayments = ctx.state.orders.filter((o) => !o.is_example)
     .flatMap((o) => o.payments.map((p) => ({ ...p, customer: o.customer_name, orderId: o.id })))
     .filter((p) => !query || normalizeSearch(`${p.customer} ${p.method}`).includes(query))
     .sort((a, b) => b.paid_at.localeCompare(a.paid_at))

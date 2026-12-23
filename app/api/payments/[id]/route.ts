@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireProfile } from '@/lib/access';
+import { requireAdmin } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { badRequest, isUuid, noStore } from '@/lib/validate';
 
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 /** Desfazer pagamento: apaga o registro (fica na auditoria). */
 export async function DELETE(_request: Request, ctx: { params: Promise<{ id: string }> }) {
-  const access = await requireProfile();
+  const access = await requireAdmin();
   if ('error' in access) return access.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return badRequest('Pagamento inválido.');

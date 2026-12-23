@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireProfile } from '@/lib/access';
+import { requireAdmin, requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { isStatus, normalizeVehicle, normalizeWhatsapp } from '@/lib/pure';
 import { resolveOrCreateCustomer } from '@/lib/customers';
@@ -31,13 +31,10 @@ export async function PATCH(request: Request, ctx: Ctx) {
       sets.push(`${column} = $${params.length}`);
     };
 
-    let statusChanged = false;
+    let requestedStatus: string | null = null;
     if ('status' in data) {
       if (!isStatus(data.status)) return badRequest('Status inválido.');
-      push('status', data.status);
-      sets.push('status_changed_at = now()');
-      sets.push(data.status === 'entregue_paga' ? 'delivered_at = coalesce(delivered_at, now())' : 'delivered_at = null');
-      statusChanged = true;
+      requestedStatus = data.status;
     }
     if ('customer_name' in data) {
       const name = str(data.customer_name, 120);
@@ -64,11 +61,21 @@ export async function PATCH(request: Request, ctx: Ctx) {
       push('due_date', dueDate);
     }
 
+    if (requestedStatus) {
+      const current = await db().query('select status from service_orders where id = $1', [id]);
+      if (!current.length) return NextResponse.json({ error: 'OS não encontrada.' }, { status: 404 });
+      if (current[0].status !== requestedStatus) {
+        push('status', requestedStatus);
+        sets.push('status_changed_at = now()');
+        sets.push(requestedStatus === 'entregue_paga' ? 'delivered_at = now()' : 'delivered_at = null');
+      }
+    }
     const rows = await db().query(
       `update service_orders set ${sets.join(', ')} where id = $1
        returning id, status, customer_id, customer_name, whatsapp`,
       params,
     );
+    const statusChanged = Boolean(requestedStatus && rows[0].status === requestedStatus && sets.some((s) => s.startsWith('status =')));
     if (!rows.length) return NextResponse.json({ error: 'OS não encontrada.' }, { status: 404 });
     let customerId = (rows[0].customer_id as string) || null;
 
@@ -90,9 +97,10 @@ export async function PATCH(request: Request, ctx: Ctx) {
           customerId = resolved.id;
         }
       } else if (customerId) {
-        // Sem WhatsApp: mantém a identidade atual, só atualiza o nome.
+        // Sem WhatsApp nesta OS: mantém a identidade e o telefone já
+        // conhecidos do cliente; apagar aqui afetaria outras OS/carimbos.
         await db().query(
-          'update customers set name = $2, whatsapp = null, updated_at = now() where id = $1',
+          'update customers set name = $2, updated_at = now() where id = $1',
           [customerId, String(rows[0].customer_name)],
         );
       } else {
@@ -120,7 +128,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
 }
 
 export async function DELETE(_request: Request, ctx: Ctx) {
-  const access = await requireProfile();
+  const access = await requireAdmin();
   if ('error' in access) return access.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return badRequest('OS inválida.');

@@ -21,7 +21,10 @@ export async function PATCH(request: Request) {
     sets.push(`${column} = $${params.length}`);
   };
 
+  const tooLong = (value: unknown, max: number) =>
+    typeof value === 'string' && value.trim().length > max;
   if ('workshop_name' in data) {
+    if (tooLong(data.workshop_name, 120)) return badRequest('Nome da oficina muito longo.');
     const name = str(data.workshop_name, 120);
     if (!name) return badRequest('Informe o nome da oficina.');
     push('workshop_name', name);
@@ -32,14 +35,22 @@ export async function PATCH(request: Request) {
     if (raw && !whatsapp) return badRequest('WhatsApp da oficina inválido.');
     push('whatsapp', whatsapp);
   }
-  if ('pix_key' in data) push('pix_key', optionalStr(data.pix_key, 200));
-  if ('pix_receiver_name' in data) push('pix_receiver_name', optionalStr(data.pix_receiver_name, 120));
+  if ('pix_key' in data) {
+    if (tooLong(data.pix_key, 200)) return badRequest('Chave Pix muito longa. Confira e tente de novo.');
+    push('pix_key', optionalStr(data.pix_key, 200));
+  }
+  if ('pix_receiver_name' in data) {
+    if (tooLong(data.pix_receiver_name, 120)) return badRequest('Nome do recebedor muito longo.');
+    push('pix_receiver_name', optionalStr(data.pix_receiver_name, 120));
+  }
   if ('address' in data) {
+    if (tooLong(data.address, 300)) return badRequest('Endereço muito longo.');
     const address = str(data.address, 300);
     if (!address) return badRequest('Informe o endereço.');
     push('address', address);
   }
   if ('maps_url' in data) {
+    if (tooLong(data.maps_url, 500)) return badRequest('Link do Maps muito longo.');
     const url = str(data.maps_url, 500);
     if (url && !/^https:\/\//.test(url)) return badRequest('Link do Maps precisa começar com https://');
     push('maps_url', url);
@@ -61,7 +72,10 @@ export async function PATCH(request: Request) {
     }
     push('loyalty_stamp_on', data.loyalty_stamp_on);
   }
-  if ('alerts_enabled' in data) push('alerts_enabled', Boolean(data.alerts_enabled));
+  if ('alerts_enabled' in data) {
+    if (typeof data.alerts_enabled !== 'boolean') return badRequest('Avisos: valor inválido.');
+    push('alerts_enabled', data.alerts_enabled);
+  }
   if ('default_stock_minimum' in data) {
     const min = intInRange(data.default_stock_minimum, 0, 999_999);
     if (min === null) return badRequest('Estoque mínimo inválido.');

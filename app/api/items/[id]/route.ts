@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireProfile } from '@/lib/access';
+import { requireAdmin, requireProfile } from '@/lib/access';
 import { db, audit } from '@/lib/db';
 import { badRequest, intInRange, isUuid, noStore, readJson, str } from '@/lib/validate';
 
@@ -61,7 +61,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
 
   try {
     const current = await db().query(
-      `select i.id, o.status, o.is_example
+      `select i.id, i.approval, o.status, o.is_example
          from order_items i join service_orders o on o.id = i.order_id
         where i.id = $1`,
       [id],
@@ -70,6 +70,15 @@ export async function PATCH(request: Request, ctx: Ctx) {
     if (current[0].is_example) return badRequest('OS de exemplo é só para olhar.');
     if (current[0].status === 'entregue_paga') {
       return NextResponse.json({ error: 'OS entregue: volte o status antes de mudar o orçamento.' }, { status: 409 });
+    }
+    const onlyReturningToPending =
+      data.approval === 'pendente' &&
+      Object.keys(data).every((key) => key === 'approval');
+    if (current[0].approval !== 'pendente' && !onlyReturningToPending) {
+      return NextResponse.json(
+        { error: 'Item já decidido: volte para “aguardando” antes de alterar ou decidir de novo.' },
+        { status: 409 },
+      );
     }
     const rows = await db().query(
       `update order_items set ${sets.join(', ')} where id = $1 returning id, order_id`,
@@ -85,13 +94,13 @@ export async function PATCH(request: Request, ctx: Ctx) {
 }
 
 export async function DELETE(_request: Request, ctx: Ctx) {
-  const access = await requireProfile();
+  const access = await requireAdmin();
   if ('error' in access) return access.error;
   const { id } = await ctx.params;
   if (!isUuid(id)) return badRequest('Item inválido.');
   try {
     const current = await db().query(
-      `select i.id, o.status, o.is_example
+      `select i.id, i.approval, o.status, o.is_example
          from order_items i join service_orders o on o.id = i.order_id
         where i.id = $1`,
       [id],
@@ -100,6 +109,12 @@ export async function DELETE(_request: Request, ctx: Ctx) {
     if (current[0].is_example) return badRequest('OS de exemplo é só para olhar.');
     if (current[0].status === 'entregue_paga') {
       return NextResponse.json({ error: 'OS entregue: volte o status antes de mudar o orçamento.' }, { status: 409 });
+    }
+    if (current[0].approval !== 'pendente') {
+      return NextResponse.json(
+        { error: 'Item já decidido: volte para “aguardando” antes de excluir.' },
+        { status: 409 },
+      );
     }
     const rows = await db().query('delete from order_items where id = $1 returning id', [id]);
     if (!rows.length) return NextResponse.json({ error: 'Item não encontrado.' }, { status: 404 });

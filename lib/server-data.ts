@@ -38,26 +38,63 @@ export async function getSettings(): Promise<Settings> {
   };
 }
 
+const SELECTED_ORDERS_CTE = `
+  with selected_orders as (
+    select * from service_orders where status <> 'entregue_paga'
+    union
+    select * from (
+      select * from service_orders
+       where status = 'entregue_paga'
+       order by created_at desc
+       limit 500
+    ) recent_delivered
+    union
+    select o.* from service_orders o
+     where o.status = 'entregue_paga'
+       and coalesce((
+             select sum(quantity * unit_price_cents) from order_items
+              where order_id = o.id and approval = 'aprovado'
+           ), 0)
+           > coalesce((select sum(amount_cents) from payments where order_id = o.id), 0)
+  )`;
+
 export async function getPanelState(profile: Profile): Promise<PanelState> {
   const today = todayInSaoPaulo();
   const [settings, orderRows, itemRows, paymentRows, stock, catalog, loyalty, cashRows] = await Promise.all([
     getSettings(),
     db().query(
-      `select o.id, o.customer_id, o.customer_name, o.whatsapp, o.plate, o.model,
+      `${SELECTED_ORDERS_CTE}
+       select o.id, o.customer_id, o.customer_name, o.whatsapp, o.plate, o.model,
               o.vehicle_unspecified, o.complaint, o.notes, o.status, o.due_date,
               o.is_example, o.created_at, o.updated_at, o.status_changed_at, o.delivered_at,
               (o.public_token_hash is not null and o.token_revoked_at is null) as has_public_link,
-              (o.token_revoked_at is not null) as link_revoked
-         from service_orders o
-        order by o.created_at desc limit 500`,
+              (o.token_revoked_at is not null) as link_revoked,
+              case
+                when o.public_token_hash is not null and o.token_revoked_at is null
+                then substring(o.public_token_hash from 1 for 16)
+                else null
+              end as public_link_fingerprint,
+              coalesce((
+                select sum(amount_cents) from payments where order_id = o.id
+              ), 0)::int as paid_cents
+         from selected_orders o
+        order by o.created_at desc`,
     ),
     db().query(
-      `select id, order_id, kind, description, origin, quantity, unit_price_cents,
-              approval, decided_at, decided_by
-         from order_items order by sort_order, created_at`,
+      `${SELECTED_ORDERS_CTE}
+       select i.id, i.order_id, i.kind, i.description, i.origin, i.quantity,
+              i.unit_price_cents, i.approval, i.decided_at, i.decided_by
+         from order_items i
+         join selected_orders o on o.id = i.order_id
+        order by i.sort_order, i.created_at`,
     ),
     db().query(
-      'select id, order_id, method, amount_cents, note, paid_at from payments order by paid_at desc limit 1000',
+      `${SELECTED_ORDERS_CTE}
+       select p.id, p.order_id, p.method, p.amount_cents, p.note, p.paid_at
+         from payments p
+         join selected_orders o on o.id = p.order_id
+        order by p.paid_at desc
+        limit 1000`,
     ),
     db().query('select id, name, quantity, min_quantity, unit, is_example from stock_items order by lower(name)'),
     db().query(
@@ -67,8 +104,10 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
       'select id, customer_id, customer_key, customer_name, stamps, total_redeemed, updated_at from loyalty_accounts order by stamps desc, lower(customer_name)',
     ),
     db().query(
-      `select coalesce(sum(amount_cents),0)::int as total, count(*)::int as n from payments
-        where (paid_at at time zone 'America/Sao_Paulo')::date = $1::date`,
+      `select coalesce(sum(p.amount_cents),0)::int as total, count(*)::int as n
+         from payments p
+         join service_orders o on o.id = p.order_id and o.is_example = false
+        where (p.paid_at at time zone 'America/Sao_Paulo')::date = $1::date`,
       [today],
     ),
   ]);
@@ -115,6 +154,7 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
       customer_id: (raw.customer_id as string) || null,
       has_public_link: Boolean(raw.has_public_link),
       link_revoked: Boolean(raw.link_revoked),
+      public_link_fingerprint: (raw.public_link_fingerprint as string) || null,
       customer_name: String(raw.customer_name),
       whatsapp: (raw.whatsapp as string) || null,
       plate: (raw.plate as string) || null,
@@ -131,7 +171,9 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
       delivered_at: iso(raw.delivered_at),
       items: itemsByOrder.get(id) || [],
       payments,
-      paid_cents: payments.reduce((sum, p) => sum + p.amount_cents, 0),
+      // Soma calculada no banco para a OS inteira, mesmo se a lista de
+      // pagamentos recentes do painel estiver limitada.
+      paid_cents: Number(raw.paid_cents || 0),
     };
   });
 
@@ -166,6 +208,7 @@ export async function getPanelState(profile: Profile): Promise<PanelState> {
     })),
     cashTodayCents: Number(cash.total),
     cashTodayCount: Number(cash.n),
+    public_app_url: process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') || null,
   };
 }
 
@@ -197,51 +240,60 @@ export async function syncLoyaltyStamp(orderId: string, actorId: string | null):
     order.status === milestone ||
     (settings.loyalty_stamp_on === 'ready' && order.status === 'entregue_paga');
 
-  const existing = await db().query(
-    "select id, account_id from loyalty_events where order_id = $1 and type = 'stamp' limit 1",
-    [orderId],
-  );
-
-  if (reached && !existing.length) {
-    let accountId: string;
+  if (reached) {
+    // Conta + evento + incremento numa instrução só: duas mudanças simultâneas
+    // não geram dois carimbos para a mesma OS.
     if (order.customer_id) {
-      const accounts = await db().query(
-        `insert into loyalty_accounts(customer_id, customer_key, customer_name, stamps)
-         values ($1, $2, $3, 1)
-         on conflict (customer_id) where customer_id is not null do update
-           set stamps = loyalty_accounts.stamps + 1,
-               customer_name = excluded.customer_name,
-               updated_at = now()
-         returning id`,
-        [order.customer_id, `customer:${order.customer_id}`, order.customer_name],
+      await db().query(
+        `with account as (
+           insert into loyalty_accounts(customer_id, customer_key, customer_name, stamps)
+           values ($1, $2, $3, 0)
+           on conflict (customer_id) where customer_id is not null do update
+             set customer_name = excluded.customer_name, updated_at = now()
+           returning id
+         ), event as (
+           insert into loyalty_events(account_id, order_id, type, stamps_delta, created_by)
+           select id, $4, 'stamp', 1, $5 from account
+           on conflict do nothing
+           returning account_id
+         )
+         update loyalty_accounts
+            set stamps = stamps + 1, updated_at = now()
+          where id in (select account_id from event)`,
+        [order.customer_id, `customer:${order.customer_id}`, order.customer_name, orderId, actorId],
       );
-      accountId = String(accounts[0].id);
     } else {
       const key = loyaltyKey(order.whatsapp, order.customer_name);
-      const accounts = await db().query(
-        `insert into loyalty_accounts(customer_key, customer_name, stamps)
-         values ($1,$2,1)
-         on conflict (customer_key) do update
-           set stamps = loyalty_accounts.stamps + 1,
-               customer_name = excluded.customer_name,
-               updated_at = now()
-         returning id`,
-        [key, order.customer_name],
+      await db().query(
+        `with account as (
+           insert into loyalty_accounts(customer_key, customer_name, stamps)
+           values ($1, $2, 0)
+           on conflict (customer_key) do update
+             set customer_name = excluded.customer_name, updated_at = now()
+           returning id
+         ), event as (
+           insert into loyalty_events(account_id, order_id, type, stamps_delta, created_by)
+           select id, $3, 'stamp', 1, $4 from account
+           on conflict do nothing
+           returning account_id
+         )
+         update loyalty_accounts
+            set stamps = stamps + 1, updated_at = now()
+          where id in (select account_id from event)`,
+        [key, order.customer_name, orderId, actorId],
       );
-      accountId = String(accounts[0].id);
     }
+  } else {
     await db().query(
-      `insert into loyalty_events(account_id, order_id, type, stamps_delta, created_by)
-       values ($1,$2,'stamp',1,$3)
-       on conflict do nothing`,
-      [accountId, orderId, actorId],
-    );
-  } else if (!reached && existing.length) {
-    const event = existing[0] as { id: string; account_id: string };
-    await db().query('delete from loyalty_events where id = $1', [event.id]);
-    await db().query(
-      'update loyalty_accounts set stamps = greatest(0, stamps - 1), updated_at = now() where id = $1',
-      [event.account_id],
+      `with removed as (
+         delete from loyalty_events
+          where order_id = $1 and type = 'stamp'
+         returning account_id
+       )
+       update loyalty_accounts
+          set stamps = greatest(0, stamps - 1), updated_at = now()
+        where id in (select account_id from removed)`,
+      [orderId],
     );
   }
 }

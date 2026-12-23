@@ -47,6 +47,8 @@ export type Order = {
   /** Esta OS tem link público /c/<token> ativo (token puro fica no aparelho). */
   has_public_link: boolean;
   link_revoked: boolean;
+  /** Prefixo do hash do token ativo: confere se o QR salvo neste aparelho é o atual. */
+  public_link_fingerprint: string | null;
   customer_name: string;
   whatsapp: string | null;
   plate: string | null;
@@ -102,4 +104,6 @@ export type PanelState = {
   loyalty: LoyaltyAccount[];
   cashTodayCents: number;
   cashTodayCount: number;
+  /** URL pública canônica para QR/WhatsApp, quando configurada. */
+  public_app_url: string | null;
 };

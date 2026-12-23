@@ -10,6 +10,7 @@ import {
 import { authClient } from '@/lib/auth/client';
 import { BackHome, ConfirmDialog, Field, api, copyToClipboard, useBusyAction, type PanelCtx } from './ui';
 import { SearchSelect } from './search-select';
+import { clearOrderTokens } from './orders';
 
 type InviteData = {
   profiles: { auth_user_id: string; full_name: string; email: string; role: string; is_active: boolean }[];
@@ -21,7 +22,7 @@ type InviteData = {
 
 export function speakSummary(ctx: PanelCtx) {
   const alerts = ctx.state.settings.alerts_enabled ? computeAlerts(
-    ctx.state.orders.map((o) => {
+    ctx.state.orders.filter((o) => !o.is_example).map((o) => {
       const totals = orderTotals(o.items, o.paid_cents);
       return {
         id: o.id, customer_name: o.customer_name, model: o.model, status: o.status,
@@ -29,9 +30,9 @@ export function speakSummary(ctx: PanelCtx) {
         pending_items: totals.pendingCount, balance_cents: totals.balanceCents,
       };
     }),
-    ctx.state.stock,
+    ctx.state.stock.filter((s) => !s.is_example),
   ) : [];
-  const open = ctx.state.orders.filter((o) => o.status !== 'entregue_paga').length;
+  const open = ctx.state.orders.filter((o) => !o.is_example && o.status !== 'entregue_paga').length;
   const text = spokenSummary(alerts, open);
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
@@ -254,6 +255,7 @@ export function AjustesView({ ctx }: { ctx: PanelCtx }) {
       <div className="panel">
         <h2>Conta</h2>
         <button type="button" className="btn danger" onClick={async () => {
+          clearOrderTokens();
           await authClient.signOut().catch(() => undefined);
           router.replace('/login');
         }}>

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/access';
+import { audit } from '@/lib/db';
 import { getPanelState } from '@/lib/server-data';
-import { STATUS_LABEL, csvCell, formatBRL, orderTotals } from '@/lib/pure';
+import { STATUS_LABEL, csvCell, formatBRL, orderTotals, todayInSaoPaulo } from '@/lib/pure';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,14 +12,17 @@ export async function GET(request: Request) {
   const access = await requireAdmin();
   if ('error' in access) return access.error;
   const format = new URL(request.url).searchParams.get('format') || 'json';
-  const stamp = new Date().toISOString().slice(0, 10);
+  if (format !== 'json' && format !== 'csv') {
+    return NextResponse.json({ error: 'Formato inválido. Use json ou csv.' }, { status: 400 });
+  }
+  const stamp = todayInSaoPaulo();
 
   try {
     const state = await getPanelState(access.profile);
     if (format === 'csv') {
       const header = [
         'cliente', 'whatsapp', 'placa', 'modelo', 'status', 'prazo', 'criada_em',
-        'total_aprovado', 'pago', 'saldo', 'exemplo',
+        'total_aprovado', 'pago', 'saldo', 'total_aprovado_centavos', 'pago_centavos', 'saldo_centavos', 'exemplo',
       ];
       const lines = [header.join(';')];
       for (const o of state.orders) {
@@ -28,10 +32,12 @@ export async function GET(request: Request) {
             o.customer_name, o.whatsapp || '', o.plate || '', o.model || '',
             STATUS_LABEL[o.status], o.due_date || '', o.created_at.slice(0, 10),
             formatBRL(totals.approvedCents), formatBRL(totals.paidCents),
-            formatBRL(totals.balanceCents), o.is_example ? 'sim' : 'nao',
+            formatBRL(totals.balanceCents), totals.approvedCents, totals.paidCents,
+            totals.balanceCents, o.is_example ? 'sim' : 'nao',
           ].map(csvCell).join(';'),
         );
       }
+      await audit(access.profile.id, 'export.csv', { orders: state.orders.length });
       return new NextResponse('﻿' + lines.join('\r\n'), {
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
@@ -43,8 +49,9 @@ export async function GET(request: Request) {
 
     const { profile, ...rest } = state;
     void profile;
+    await audit(access.profile.id, 'export.json', { orders: state.orders.length });
     return new NextResponse(
-      JSON.stringify({ exported_at: new Date().toISOString(), ...rest }, null, 2),
+      JSON.stringify({ schema_version: 1, exported_at: new Date().toISOString(), ...rest }, null, 2),
       {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',

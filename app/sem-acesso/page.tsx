@@ -37,6 +37,10 @@ export default function SemAcessoPage() {
           className="btn primary"
           type="button"
           onClick={async () => {
+            try {
+              localStorage.removeItem('guinho-order-links');
+              sessionStorage.removeItem('guinho-order-links');
+            } catch { /* sem storage */ }
             await authClient.signOut().catch(() => undefined);
             router.replace('/login');
           }}

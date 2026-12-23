@@ -5,6 +5,8 @@
 import { db } from '@/lib/db';
 import { generatePublicToken, hashToken } from '@/lib/public-token';
 
+export const tokenFingerprint = (token: string) => hashToken(token).slice(0, 16);
+
 export type OrderLinkState = {
   id: string;
   customer_id: string | null;

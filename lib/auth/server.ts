@@ -15,7 +15,7 @@ export function getAuth(): NeonAuth {
   return instance;
 }
 
-export async function sessionUser(): Promise<{ id: string; email: string; name: string } | null> {
+export async function sessionUser(): Promise<{ id: string; email: string; name: string; emailVerified: boolean } | null> {
   try {
     // Timeout: auth lento/fora do ar não pode travar o painel.
     const { data } = await Promise.race([
@@ -26,7 +26,12 @@ export async function sessionUser(): Promise<{ id: string; email: string; name: 
     ]);
     const user = data?.user;
     if (!user?.id || !user.email) return null;
-    return { id: user.id, email: user.email.trim().toLowerCase(), name: user.name || '' };
+    return {
+      id: user.id,
+      email: user.email.trim().toLowerCase(),
+      name: user.name || '',
+      emailVerified: user.emailVerified === true,
+    };
   } catch {
     return null;
   }

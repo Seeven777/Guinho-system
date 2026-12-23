@@ -43,12 +43,18 @@ export async function POST(request: Request) {
 
   try {
     const existing = await db().query(
-      'select 1 from app_profiles where lower(email) = $1 and is_active = true limit 1',
+      'select 1 from app_profiles where lower(email) = $1 limit 1',
       [email],
     );
     if (existing.length) {
-      return NextResponse.json({ error: 'Este e-mail já tem acesso ativo.' }, { status: 409 });
+      return NextResponse.json({ error: 'Este e-mail já tem um perfil. Reative ou ajuste o perfil existente.' }, { status: 409 });
     }
+    await db().query(
+      `update access_invitations set revoked_at = now()
+        where lower(email) = $1 and accepted_at is null and revoked_at is null
+          and expires_at <= now()`,
+      [email],
+    );
     const pending = await db().query(
       `select 1 from access_invitations
         where lower(email) = $1 and accepted_at is null and revoked_at is null and expires_at > now()
@@ -102,12 +108,25 @@ export async function PATCH(request: Request) {
       if (!userId || userId === access.profile.id) {
         return badRequest('Você não pode desativar o próprio acesso.');
       }
+      if (typeof data.is_active !== 'boolean') return badRequest('Estado do perfil inválido.');
       const rows = await db().query(
-        'update app_profiles set is_active = $2, updated_at = now() where auth_user_id = $1 returning auth_user_id',
-        [userId, Boolean(data.is_active)],
+        `update app_profiles
+            set is_active = $2, updated_at = now()
+          where auth_user_id = $1
+            and not (
+              $2 = false and role = 'admin' and is_active = true
+              and (select count(*) from app_profiles where role = 'admin' and is_active = true) <= 1
+            )
+          returning auth_user_id`,
+        [userId, data.is_active],
       );
-      if (!rows.length) return NextResponse.json({ error: 'Perfil não encontrado.' }, { status: 404 });
-      await audit(access.profile.id, 'access.profile_active_changed', { auth_user_id: userId, is_active: Boolean(data.is_active) });
+      if (!rows.length) {
+        return NextResponse.json(
+          { error: 'Perfil não encontrado ou é o último admin ativo.' },
+          { status: 409 },
+        );
+      }
+      await audit(access.profile.id, 'access.profile_active_changed', { auth_user_id: userId, is_active: data.is_active });
       return NextResponse.json({ ok: true }, { headers: noStore });
     }
     return badRequest('Ação inválida.');
