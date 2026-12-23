@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { AuthShell, OtpForm, PasswordField } from '@/components/auth-shell';
 import { authClient } from '@/lib/auth/client';
 import { looksLikeUnverified, sendEmailOtp } from '@/lib/auth/otp';
+import { authErrorMessage } from '@/lib/auth/errors';
 
 type Mode = 'login' | 'first' | 'recover' | 'otp';
 
@@ -43,7 +44,7 @@ function LoginInner() {
         setNotice('');
         return;
       }
-      throw new Error('E-mail ou senha inválidos.');
+      throw new Error(authErrorMessage(result.error, 'E-mail ou senha inválidos.'));
     }
     await goToPanel();
   }
@@ -59,7 +60,7 @@ function LoginInner() {
           email: cleanEmail,
           redirectTo: `${window.location.origin}/redefinir-senha`,
         });
-        if (result.error) throw new Error('Não foi possível solicitar a recuperação agora.');
+        if (result.error) throw new Error(authErrorMessage(result.error, 'Não foi possível solicitar a recuperação agora.'));
         setNotice('Se a conta existir, você receberá as instruções no e-mail.');
       } else if (mode === 'first') {
         if (name.trim().length < 2) throw new Error('Informe seu nome.');
@@ -73,7 +74,7 @@ function LoginInner() {
             setMode('otp');
             return;
           }
-          throw new Error(result.error.message || 'Não foi possível criar a conta.');
+          throw new Error(authErrorMessage(result.error, 'Não foi possível criar a conta.'));
         }
         // Neon Auth exige verificação por código: sem sessão imediata.
         setMode('otp');

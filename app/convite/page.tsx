@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { AuthShell, OtpForm, PasswordField } from '@/components/auth-shell';
 import { authClient } from '@/lib/auth/client';
 import { looksLikeUnverified, sendEmailOtp } from '@/lib/auth/otp';
+import { authErrorMessage } from '@/lib/auth/errors';
 
 type Invitation = { email: string; full_name: string; role: string; expires_at: string };
 type Step = 'loading' | 'form' | 'otp' | 'done' | 'invalid';
@@ -69,7 +70,7 @@ export default function ConvitePage() {
         setStep('otp');
         return;
       }
-      throw new Error('E-mail ou senha inválidos.');
+      throw new Error(authErrorMessage(result.error, 'E-mail ou senha inválidos.'));
     }
     await activate();
   }
@@ -94,7 +95,7 @@ export default function ConvitePage() {
             setStep('otp');
             return;
           }
-          throw new Error('Não foi possível criar a conta. Se já tiver conta, use “Já tenho conta”.');
+          throw new Error(authErrorMessage(result.error, 'Não foi possível criar a conta. Se já tiver conta, use “Já tenho conta”.'));
         }
         // Verificação por código antes de qualquer sessão/ativação.
         setStep('otp');

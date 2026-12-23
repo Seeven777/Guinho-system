@@ -27,7 +27,7 @@
     "dev": "next dev",
     "lint": "eslint .",
     "start": "next start",
-    "test": "node --experimental-strip-types --test tests/pure.test.mjs tests/public-order.test.mjs tests/validate.test.mjs tests/removed-feature.test.mjs",
+    "test": "node --experimental-strip-types --test tests/pure.test.mjs tests/public-order.test.mjs tests/validate.test.mjs tests/removed-feature.test.mjs tests/auth-errors.test.mjs",
     "test:smoke": "node scripts/smoke.mjs",
     "typecheck": "tsc --noEmit"
   },

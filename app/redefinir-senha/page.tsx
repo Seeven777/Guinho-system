@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { AuthShell, PasswordField } from '@/components/auth-shell';
 import { authClient } from '@/lib/auth/client';
+import { authErrorMessage } from '@/lib/auth/errors';
 
 export default function RedefinirSenhaPage() {
   const [token, setToken] = useState<string | null>(null);
@@ -32,7 +33,7 @@ export default function RedefinirSenhaPage() {
       if (password.length < 10) throw new Error('A senha precisa ter pelo menos 10 caracteres.');
       if (password !== confirm) throw new Error('As senhas não coincidem.');
       const result = await authClient.resetPassword({ newPassword: password, token });
-      if (result.error) throw new Error('Link inválido ou expirado. Solicite um novo no login.');
+      if (result.error) throw new Error(authErrorMessage(result.error, 'Link inválido ou expirado. Solicite um novo no login.'));
       setDone(true);
       window.history.replaceState(null, '', '/redefinir-senha');
     } catch (err) {

@@ -47,6 +47,8 @@ nada é inventado.
 | `ADMIN_EMAILS` | recomendada | E-mails que podem fazer o primeiro acesso como admin, separados por vírgula |
 | `NEXT_PUBLIC_APP_URL` | recomendada | URL pública para links de convite/cliente; sem ela, usa a origem da requisição |
 
+> **Neon Auth:** a origem pública exata (ex.: `https://guinho-system.vercel.app`, sem barra no fim) precisa estar cadastrada como trusted domain na branch do Neon Auth. Sem isso, cadastro/login retornam `Invalid origin`. Preview só deve ser liberado com a URL exata do preview, nunca com curinga amplo.
+
 Veja `.env.example`. Segredos reais ficam só no `.env.local` / painel da Vercel.
 
 ## Primeiro acesso (admin)
